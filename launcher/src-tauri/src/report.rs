@@ -13,8 +13,8 @@ pub async fn create_report() -> Result<String, String> {
     );
     // Never include original log lines, configuration files, user IDs or paths.
     let data = serde_json::json!({"launcher":settings::LAUNCHER_VERSION,"pc":hw,"missing":checks.missing,"graphics_bytes":checks.graphics_bytes,"commit_mb":checks.memory.commit_mb,"intel":checks.intel_warning,"nvidia_621":checks.nvidia_621_warning,"tdr_delay_secs":checks.tdr_delay_secs,"session":scan});
-    let json = serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?;
-    let text = redact::clean(&json, &std::env::var("USERNAME").unwrap_or_default());
+    let text = redact::to_json(data, &std::env::var("USERNAME").unwrap_or_default())
+        .map_err(|e| e.to_string())?;
     let out = root.join("logs");
     fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     let name = format!(
