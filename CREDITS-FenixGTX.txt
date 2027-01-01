@@ -1,4 +1,4 @@
-Fenix GTX Native & Launcher (v1.4.1) — Credits, Attribution & GPL-3.0 Provenance
+Fenix GTX Native & Launcher (v1.5.0) — Credits, Attribution & GPL-3.0 Provenance
 =====================================================================
 
 Fenix GTX Native & Fenix GTX Launcher are free software licensed under the
@@ -7,14 +7,19 @@ See LICENSE and patches/ included in this repository.
 
 Upstream base and open-source contributions integrated in Fenix GTX Native:
 
-1. Darner Native PC Renderer (commit 87efae05 / PR #1334, #1335, #1340, #1378)
+1. Darner Native PC Renderer (v2026.12.30.01, commit ff37fe3a; 161 commits over 87efae05)
    - Upstream: TrustNo1/Darner
    - License : GPL-3.0-or-later
    - Provides native PC D3D12 translation, non-DXR 1.1 & non-Resizable BAR
-     support, direct root-table bindings (with_tables), 160m no-RT sun shadows,
-     PR #1335 room probe lighting fix, 2-round fog, native Intel XeSS-FG 3.0 +
-     XeLL, native First Person camera-wheel prompt, NVIDIA shader heap driver
-     profile, and pipeline precompilation.
+     support, direct root-table bindings (with_tables), 160m sun shadows
+     (no-RT and RT), PR #1386 Packed Grass (2 packed attributes), D3D12
+     command-list recording offload (DARNER_PC_RENDER_OFFLOAD), background
+     resource release (away.rs), cap-aware VRR frame pacing (lead.rs), no-RT
+     night probe fallback, 8-cell light-probe loop, native Intel XeSS-SR
+     (xess_scaled.rs) + XeSS-FG 3.0 + XeLL (xess.rs), 64 MiB RT scratch +
+     shared graphics-queue BLAS builds, RX 6000 shader clean-up (PR #1401),
+     4x engine job slots, native First Person camera-wheel prompt, NVIDIA
+     shader heap driver profile, and pipeline precompilation.
 
 2. Per-Material Ray-Hit Shader Rolling-Hash Detection (Wave 1)
    - Idea/Hash: AURA (https://github.com/nogueiraaaabb/aura, commit 8acfb2d)
@@ -120,15 +125,44 @@ Upstream base and open-source contributions integrated in Fenix GTX Native:
     - Verified across 5 ViceHook city centers on GTX 1660 SUPER 6 GB (non-ReBAR,
       non-DXR 1.1) at 31.2-36.2 native FPS (33.3 FPS avg, zero visual loss):
       * 9-bit lighting-tile sun shadow rasterizer (`ab5455fc6abb804f.compute.hlsl` &
-        `.dxil`) aligned with `darner-pack` / `darner-shader` (`render.pack` version 6 /
-        NVIDIA 7), fixing horizontal black stripe artifacts on NVIDIA GPUs with freshly
-        built v1.4.0 shader packs while keeping 160m no-RT sun shadows clean.
+        `.dxil`) aligned with `darner-pack` / `darner-shader`, fixing horizontal
+        black stripe artifacts on NVIDIA GPUs while keeping 160m no-RT sun shadows clean.
       * Async readback queue (`back.rs`), native pre-tick Reflex sleep bypass
         (`reflex.rs`), non-DXR RT compute pass skip (`light.rs` / `programs.rs`),
         AVX2 upload/constant staging (`carry.rs`), and zero-allocation barrier/
         layout/needed-list paths (`layouts.rs`, `needed.rs`, `alone.rs`).
       * Opt-in NVIDIA `SetPipelineState`/`Present` serialization (`FENIX_SET_IN_TURN=1`)
         so parallel command-list recording achieves full throughput by default.
+
+11. Fenix GTX v1.5.0 — Clancy CPU/VRAM/Render/Shader/Stability & FUNK 3 EngineHook Ports (January 2027, GPL-3.0-or-later)
+    - **clancy-larp** by ka1qux and contributors (https://github.com/ka1qux/clancy-larp,
+      v3.1.6–v3.1.18, commit `11a2ac68`, GPL-3.0-or-later):
+      * Native engine CPU & synchronization: futex wait/wake (`futex.rs`), adaptive
+        spin-wait (`spins.rs`), hot-path job/queue dispatch (`hotspots.rs`,
+        `job_share.rs`, `queue_put.rs`, `jobs.rs`).
+      * 6 GB VRAM relief & D3D12 residency/streaming: texture relief budget
+        (`texture_relief.rs`), driver-owned tracking (`drivers_own.rs`), whole-resource
+        residency & copy-barrier coalescing (`card.rs`), view/space heap optimizations
+        (`views.rs`, `space.rs`), 4 MiB snapshot chunks & async heap freeing (`files_card.rs`).
+      * Pipeline retention & transient refusal retry (`pipelines.rs`), per-draw
+        recorder/rootsig/transfer/submission hot-path optimizations (`plan.rs`,
+        `rootsig.rs`, `recorder.rs`, `transfer.rs`, `submit.rs`).
+      * Title stability & crash guards (`darner-loader/src/title_faults.rs` +
+        `darner-pc/src/engine/`: `series_s_pool.rs`, `slot_pools.rs`, `phase_room.rs`,
+        `spare_jobs.rs`, `pool_empty.rs`, `bones.rs`, `detail_points.rs`, `node_lock.rs`,
+        `dead_ends.rs`, `child_guard.rs`, `empty_interior.rs`, `entry_type.rs`,
+        `unheld.rs`, `vehicle_pool.rs`, `wheel_contacts.rs`, `drawn_beside.rs`,
+        `water_clock.rs`, `near_detail.rs`, `object_room.rs`).
+      * Faster texture/XMA decoding (`darner-formats` `texture.rs`, `xma.rs`),
+        WASAPI audio endpoint recovery (`darner-sound` `endpoint.rs`), and whole
+        power cables + 3 cm cable sun-shadow shader rules (`darner-shader` `by_hash.rs`,
+        `by_hash/code.rs`, `darner-pack` `render.pack` v8/v9).
+    - **funk-larp (FUNK 3 / EngineHook)** by funkyraptorzz and contributors
+      (https://github.com/funkyraptorzz/funk-larp, v3.0.0–v3.1.2, commit `a245867`,
+      GPL-3.0-or-later):
+      * Tier-1 CPU hot-path hooks (`enginehook_cpu.rs`: AVX2 batch-list fill,
+        empty screen-effects clear skip, 30 Hz save timeout scaling).
+      * Automatic 60 FPS menu and loading-screen frame cap (`render/frames.rs`).
 
 No game files or copyrighted assets are included in this repository or its
 releases. Fenix GTX is not affiliated with or endorsed by any game developer

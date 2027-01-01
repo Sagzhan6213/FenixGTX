@@ -12,8 +12,8 @@ set "CFLAGS=/utf-8"
 set "CXXFLAGS=/utf-8"
 set "DARNER_D3D12_DIR=d:\Games\GTAVI\Darner\D3D12"
 set "DARNER_NATIVE_USUAL=%ROOT%\usual.bin"
-set "DARNER_BUILD=v1.4.1"
-set "DARNER_BUILD_ID=v1.4.1"
+set "DARNER_BUILD=v1.5.0"
+set "DARNER_BUILD_ID=v1.5.0"
 
 echo [1/2] Building native workspace (darner_native.dll + darner-native.exe)...
 cargo build --release --manifest-path "%ROOT%\native\Cargo.toml"

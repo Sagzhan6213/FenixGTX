@@ -2,7 +2,7 @@
   <img src="assets/fenix-logo.png" alt="Fenix GTX Logo" width="140" />
 </p>
 
-<h1 align="center">🔥 Fenix GTX Native & Launcher (v1.4.1)</h1>
+<h1 align="center">🔥 Fenix GTX Native & Launcher (v1.5.0)</h1>
 
 <p align="center">
   <a href="https://t.me/fenixgtx"><img src="https://img.shields.io/badge/Telegram-@fenixgtx-26A5E4?style=for-the-badge&logo=telegram&logoColor=white" alt="Telegram @fenixgtx" /></a>
@@ -21,16 +21,29 @@
 
 ---
 
-## Лаунчер 1.4.1 и Нативный движок 30+ FPS · Fenix GTX
+## Лаунчер 1.5.0 и Нативный движок · Fenix GTX
 
-- **Хотфикс v1.4.1 (исправление горизонтальных чёрных полос на NVIDIA):**
-  - Исправлен рассинхрон формата lighting-тайлов между `render.pack` (9-битная колонка `tile_x | (tile_y << 9)`) и встроенным шейдером солнечных теней `ab5455fc6abb804f` (`SUN_ON_NVIDIA`), который на чистых установках v1.4.0 и репаках на NVIDIA вызывал чередующиеся чёрные горизонтальные полосы по 16 px.
-  - Возвращена корректная версия шейдер-пака `render.pack` (`version: 6, nvidia: 7`, как в upstream `TrustNo1/Darner` `87efae05`) — при первом запуске v1.4.1 устаревший `render.pack` v5 автоматически обновится до согласованного 9-битного `v7` со всеми upstream-фиксами (тени, отражения в стёклах, дальние деревья, ранний depth-test, паттерны авто, волосы).
+- **Новое в v1.5.0 — база Darner v2026.12.30.01 (`ff37fe3a`) + порты Clancy v3.1.6–v3.1.18 + FUNK 3 EngineHook:**
+  - **Свежая база `TrustNo1/Darner` v2026.12.30.01 (`ff37fe3a`, +161 коммит поверх v1.4.1):**
+    - **Packed Grass (PR #1386):** сжатие атрибутов травы вдвое без потери качества, ускорение проходов растительности.
+    - **Многопоточная запись D3D12 (`DARNER_PC_RENDER_OFFLOAD`), фоновое освобождение ресурсов (`away.rs`), 8-клеточный цикл световых проб и 4× слоты задач движка:** меньше нагрузка на главный поток CPU и ниже статтеры при быстрой езде.
+    - **Нативный апскейлер Intel XeSS-SR (`xess_scaled.rs`) + XeSS-FG 3.0 + XeLL (`xess.rs`), VRR-пейсинг с учётом лимита FPS (`lead.rs`), защита от потери ночного освещения без RT и 64 МиБ единый RT-буфер + фиксы RX 6000 (PR #1401).**
+  - **CPU- и D3D12-оптимизации из Clancy v3.1.6–v3.1.18 (`ka1qux/clancy-larp`, GPL-3.0):**
+    - Быстрые синхронизации и планировщик задач (`futex.rs`, `spins.rs`, `hotspots.rs`, `job_share.rs`, `queue_put.rs`, `jobs.rs`).
+    - Ускорение горячих путей записи команд, root-сигнатур, трансферов и сабмита (`plan.rs`, `rootsig.rs`, `recorder.rs`, `transfer.rs`, `submit.rs`) + ускоренные декодеры текстур и XMA (`darner-formats`).
+  - **Разгрузка 6 ГБ VRAM и стриминг текстур (Clancy):**
+    - Умный бюджет текстур (`texture_relief.rs`), учёт драйверной памяти (`drivers_own.rs`), цельная резидентность и объединение copy-барьеров (`card.rs`), чанки снимков по 4 МиБ и асинхронное освобождение куч (`files_card.rs`), повтор при временных отказах создания пайплайнов (`pipelines.rs`).
+  - **20+ защит от вылетов, зависаний и потери звука (Clancy):**
+    - Защиты пулов, костей, интерьеров, машин, колёс, водных часов и перехватчик ошибок тайтла (`title_faults.rs`, `series_s_pool.rs`, `slot_pools.rs`, `phase_room.rs`, `spare_jobs.rs`, `pool_empty.rs`, `bones.rs`, `dead_ends.rs`, `child_guard.rs`, `empty_interior.rs`, `vehicle_pool.rs`, `wheel_contacts.rs`, `water_clock.rs` и др.) + авто-восстановление аудиоустройства (`darner-sound/endpoint.rs`).
+  - **FUNK 3 / EngineHook (`funkyraptorzz/funk-larp`, GPL-3.0):**
+    - AVX2-ускорение заполнения батч-листов, пропуск пустых очисток экранных эффектов и корректный таймаут сохранений (`enginehook_cpu.rs`).
+    - Автоматический лимит **60 FPS в меню и на экранах загрузки** (`render/frames.rs`) — видеокарта не греется вхолостую на 300+ FPS и быстрее грузит сцены.
+  - **Цельные провода ЛЭП и чёткие тени от проводов (`render.pack` `v8/v9`):**
+    - Инкрементальное обновление `render.pack` до `v8` (AMD/Intel) / `v9` (NVIDIA / RDNA2) — перекомпилируются только изменённые шейдеры проводов и их 3 см солнечных теней.
 
-- **Нативный рендер 31–36 FPS во всех 5 центрах городов без ухудшения графики (GTX 1660 SUPER 6 ГБ, без ReBAR, без DXR 1.1, `upscaler=off`, `frame_generation=off`):**
-  - **160-метровые тени от солнца без RT и без артефактов:** согласованный 9-битный тайловый проход `ab5455fc6abb804f` + база `TrustNo1/Darner` `87efae05` (PR #1334 / PR #1335 / #1340 / #1378: исправлены пятнистые пробы в тени, 2-проходный туман, дубликация кожи в зеркалах, затенение волос).
-  - **Асинхронная очередь GPU-readback (`back.rs`), обход лишнего пре-тик сна Reflex в нативном режиме (`reflex.rs`), `NO_RT_SKIP` для non-DXR GPU (`light.rs` / `programs.rs`), AVX2-ускорение загрузок и констант, zero-alloc барьеры и лэйауты (`layouts.rs` / `needed.rs` / `alone.rs`):** 0.0 мс простоя GPU на GTX 1660 SUPER.
-  - **Нативный Intel XeSS-SR 3.0.2 (`xess_sr.rs`) + нативный upstream Intel XeSS-FG 3.0 + XeLL (`xess.rs`):** живое переключение `XeSS-FG ↔ FSR 3.1 FG ↔ Off`, совместная работа с `upscaler = xess` / `fsr` / `dlss`.
+- **Сохранены все оптимизации и фиксы v1.4.0–v1.4.1:**
+  - Согласованные 9-битные lighting-тайлы солнечных теней (`ab5455fc6abb804f` — без горизонтальных чёрных полос на NVIDIA и с 160-метровыми тенями без RT).
+  - Асинхронная очередь GPU-readback (`back.rs`), обход лишнего пре-тик сна Reflex в нативном режиме (`reflex.rs`), `NO_RT_SKIP` для non-DXR GPU (`light.rs` / `programs.rs`), AVX2-ускорение загрузок и констант, zero-alloc барьеры и лэйауты (`layouts.rs` / `needed.rs` / `alone.rs`).
 
 - **Сохранены все графические и QoL-улучшения v1.3.3:**
   - **Цветовые фильтры сцены (`F1 → Lighting` и `Настройки → Графика → Цвет и свет`):** пресет **OLED** (глубокий чёрный, насыщенные цвета с защитой кожи и читаемые ночи) + **Natural Optics**, **Vice 35mm**, **Golden Coast**, **Midnight 800T**, **Editorial 400**, **Silver Action**, **Noir**, а также **Vibrance**, **Киноконтраст (S-кривая)** и **Post Sharpen (CAS-lite)**. Работает строго **до наложения HUD/UI** и до XeSS-FG / DLSS-FG (в SDR и HDR10 PQ).
@@ -92,9 +105,9 @@
 
 ---
 
-## ✨ Возможности v1.4.1
+## ✨ Возможности v1.5.0
 
-### `fenix.exe` v1.4.1 (Native 30+ FPS Engine + Intel XeSS-SR 3.0.2 + XeSS-FG 3.0 + XeLL + OLED & Film Filters + VODKA Controls)
+### `fenix.exe` v1.5.0 (Darner v2026.12.30.01 + Clancy CPU/VRAM/Stability + FUNK 3 EngineHook + XeSS-SR/FG + OLED & Film Filters + VODKA Controls)
 - **Управление авиацией как в VODKA (`truekeys.ini` + авто-миграция):** `W/S` — тяга, `A/D` — крен, `Q/E` — рысканье, `Shift/Ctrl` — тангаж (нос вниз/вверх), `G` — шасси, `Right` — VTOL (вертикальный полёт), подсказки клавиш на экране обновлены автоматически.
 - **Нативный генератор кадров Intel XeSS-FG 1.3.1 (`libxess_fg.dll`) + XeLL 1.3.2 (`libxell.dll`) без артефактов (`frame_generator = xess`)**:
   - Работает на **любых GPU с Shader Model 6.4+**, включая **GTX 1660 / 1660 SUPER / 1660 Ti** (2× AI-генерация кадров из 24–25 в ~48–52 FPS + снижение задержки ввода XeLL).
@@ -107,7 +120,7 @@
   - Обнулён допуск `LITTLE` и включён `created.bin` в проверку готовности — любые новые пайплайны докомпилируются за пару секунд до входа в игру.
 - **Нативный Intel XeSS-SR 3.0.2 (`upscaler = xess`)** + **анти-фриз стек для 6 ГБ VRAM и ПК без Resizable BAR** (`set_beside(true)`, неблокирующий `CreateHeap`, ускоренный `Carrier`, пропуск 1 013 мёртвых RT-шейдеров без DXR 1.1, встроенный `usual.bin` + `drawn.bin`).
 
-### `fenix-launcher.exe` v1.4.1 (Tauri 2 + WebView2, RU / EN)
+### `fenix-launcher.exe` v1.5.0 (Tauri 2 + WebView2, RU / EN)
 - **Управление клавиатурой и мышью как в VODKA по умолчанию (`DARNER_PC_CONTROLS=darner`, `bindings.ini`):** автоматически применяется для всех пользователей (включая обновления поверх `v1.3.1`), с живым переназначением клавиш в `F1 → Controls` и переключателем `VODKA ↔ TrueKeys` в **Настройки → Управление**.
 - **Лимит стриминга `1500 МБ` (`DARNER_STREAM_BUDGET_MB=1500`) по умолчанию для всех пользователей** + настройка в **Настройки → Дополнительно → Память и драйвер** (убирает PCIe-голодание и деградацию FPS на 6 ГБ видеокартах в длинных сессиях и миссиях).
 - **Переключатели DLC (`Настройки → Игра → Дополнительный контент (DLC)`):** тумблеры **Ultimate Edition** (`9PN4LLBR8RCH`) и **Набор Vice City / Vice City Pack** (`9PLVSSH8849X`), передаваемые в `fenix.exe` через `DARNER_OWNED` (как в VODKA, с сохранением настроек F1-меню).
@@ -139,7 +152,7 @@
   cargo test
   cargo build --release
   ```
-- **Ядро `fenix.exe`:** применить патч `patches/fenix-native.patch` и файлы из `patches/extra/` поверх `TrustNo1/Darner` (`87efae05`), положить `assets/fenix.ico` в `apps/darner/darner.ico` и запустить `build-native.bat` с `DARNER_BUILD=v1.4.1`, `DARNER_BUILD_ID=v1.4.1`, `DARNER_NATIVE_LIST=...`, `DARNER_NATIVE_USUAL=...`.
+- **Ядро `fenix.exe`:** применить патч `patches/fenix-native.patch` поверх `TrustNo1/Darner` (`ff37fe3a`), положить `assets/fenix.ico` в `apps/darner/darner.ico` и запустить `build-native.bat` с `DARNER_BUILD=v1.5.0`, `DARNER_BUILD_ID=v1.5.0`, `DARNER_NATIVE_LIST=...`, `DARNER_NATIVE_USUAL=...`.
 
 ## 📜 Лицензия / License
 
