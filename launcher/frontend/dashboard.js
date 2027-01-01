@@ -1,7 +1,12 @@
 const tr=(ru,en)=>lang==="ru"?ru:en;
 const esc=s=>String(s).replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;");
-let session=null, running=false;
+let session=null, running=false, liveHud=null;
 function textOf(id,txt){$(id).textContent=txt}
+function drawHudMode(){
+  const {overlay,expanded}=liveHud??state.config;
+  $("hudEnabled").classList.toggle("on",overlay);
+  $("detail").value=expanded?"1":"0";
+}
 function drawSession(){
   if(!session)return;
   const s=session, pts=s.points;
@@ -41,10 +46,9 @@ function dashboard(){
   if(!running)textOf("homeStatus",$("healthHeadline").textContent);
   $("homeStatus").parentElement.classList.toggle("warning",!!q.missing.length||state.runtimes.some(r=>r.required&&!r.installed));
   textOf("homeUpdate",latestRelease&&!$("btnUpdateAll").disabled?$("btnUpdateAll").textContent:tr("Обновления","Updates")+"   ↗");
-  $("hudEnabled").classList.toggle("on",c.overlay);
   $("boostToggle").classList.toggle("on",!!c.smart_boost);
   $("detail").replaceChildren(new Option(tr("Компактный","Compact"),"0"),new Option(tr("Подробный","Detailed"),"1"));
-  $("detail").value=c.expanded?"1":"0";
+  drawHudMode();
   $("corner").replaceChildren(...[["tl","Слева сверху","Top left"],["tr","Справа сверху","Top right"],["bl","Слева снизу","Bottom left"],["br","Справа снизу","Bottom right"]].map(([v,r,e])=>new Option(tr(r,e),v)));
   $("corner").value=c.corner;
   $("opacity").value=c.opacity;textOf("opacityValue",c.opacity+"%");
@@ -95,7 +99,12 @@ function bindDashboard(){
   $("homeUpdate").onclick=()=>{if($("btnUpdateAll").disabled)switchSystemSub("updates");else $("btnUpdateAll").click()};
   $("hudEnabled").onclick=()=>running?changeHud(!$("hudEnabled").classList.contains("on"),$("detail").value==="1"):setVal({key:"overlay",cfg:true},!state.config.overlay);
   $("boostToggle").onclick=()=>setVal({key:"smart_boost",cfg:true},!state.config.smart_boost);
-  const changeHud=async(visible,expanded)=>{await invoke("hud_mode",{visible,expanded});$("hudEnabled").classList.toggle("on",visible)};
+  const setLiveHud=(visible,expanded)=>{
+    if(!running)return;
+    liveHud={overlay:visible,expanded};
+    drawHudMode();
+  };
+  const changeHud=async(visible,expanded)=>{await invoke("hud_mode",{visible,expanded});setLiveHud(visible,expanded)};
   $("detail").onchange=e=>running?changeHud(true,e.target.value==="1"):setVal({key:"expanded",cfg:true},e.target.value==="1");
   $("corner").onchange=e=>setVal({key:"corner",cfg:true},e.target.value);
   $("opacity").oninput=e=>textOf("opacityValue",e.target.value+"%");
@@ -118,10 +127,11 @@ function bindDashboard(){
     if(path)await saveAction("import",path);
   };
   listen("key-busy",()=>toast(tr("F9 занята другой программой","F9 is in use by another application"),"error"));
-  listen("hud-switch",({payload})=>{state.config.overlay=payload;$("hudEnabled").classList.toggle("on",payload)});
+  listen("hud-switch",({payload:[visible,expanded]})=>setLiveHud(visible,expanded));
   listen("session",async({payload:p})=>{
     running=p.phase!=="end";$("btnPlay").disabled=running;
     if(!running){
+      liveHud=null;
       await refreshState();await loadSession();
       if(p.error)toast(p.error,"error");else if(session.points.length)switchSystemSub("logs");
       return;
