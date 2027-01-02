@@ -212,7 +212,7 @@ index cab28462..5d23b405 100644
          std::fs::copy(Path::new(&windows).join("System32").join("version.dll"), folder.join(name)).unwrap();
 diff --git a/build-native.bat b/build-native.bat
 new file mode 100644
-index 00000000..2e08ab94
+index 00000000..3074527d
 --- /dev/null
 +++ b/build-native.bat
 @@ -0,0 +1,31 @@
@@ -230,8 +230,8 @@ index 00000000..2e08ab94
 +set "CXXFLAGS=/utf-8"
 +set "DARNER_D3D12_DIR=D:\Games\GTAVI\FENIX\D3D12"
 +set "DARNER_NATIVE_USUAL=%ROOT%\usual.bin"
-+set "DARNER_BUILD=v1.5.1"
-+set "DARNER_BUILD_ID=v1.5.1"
++set "DARNER_BUILD=v1.5.2"
++set "DARNER_BUILD_ID=v1.5.2"
 +
 +echo [1/2] Building native workspace (darner_native.dll + darner-native.exe)...
 +cargo build --release --manifest-path "%ROOT%\native\Cargo.toml"
@@ -1373,10 +1373,10 @@ index e7037d03..2734c4cc 100644
  pub use replay::{MAX_ADDED, detour_found, replay_bytes, replay_dirty, replay_for, replay_install, replayed};
 diff --git a/native/crates/darner-loader/src/title_faults.rs b/native/crates/darner-loader/src/title_faults.rs
 new file mode 100644
-index 00000000..578dee0e
+index 00000000..7c0b1337
 --- /dev/null
 +++ b/native/crates/darner-loader/src/title_faults.rs
-@@ -0,0 +1,1439 @@
+@@ -0,0 +1,1475 @@
 +//! Places where the title's own code reads through nothing, or stops itself, on a PC and not on the console, and goes
 +//! on with an answer the title has itself for "there is none" (Series X 1.0.2.1). On unless `DARNER_FAULT_GUARD=0`;
 +//! `DARNER_FAULT_GUARD_SKIP` names those to leave alone.
@@ -1472,6 +1472,8 @@ index 00000000..578dee0e
 +    /// The call of an object's second function (`[rax + 8]`), where `rax` is no table of the title's
 +    /// or its second slot `[rax + 8]` does not point into the title's image (e.g. a 1-slot vtable).
 +    BadVtableSlot,
++    /// A hash-table bucket shift reading `[r10 + 0xffff_ffff]` because `rdx == 0` underflowed `r9d = rdx - 1`.
++    EmptyBucketShift,
 +    /// A stop of the title's own (`int3`).
 +    Stop,
 +    /// The same, where the head of a list of free contexts (`eax`) says there is none. (`rsi` tells the way there from
@@ -1601,7 +1603,7 @@ index 00000000..578dee0e
 +    Place { name: "junction", at, fault: reads(rax, 0x8c), answer: Answer::At(then, None), code, what }
 +}
 +
-+static PLACES: [Place; 44] = [
++static PLACES: [Place; 45] = [
 +    // The kind of a streamed object: three tables are asked for its number, and only the first two answers are tested.
 +    // Met at the end of the loading, on some PCs at every start. The caller asks a table with the kind; 255 is the one
 +    // number that table answers "none" for, and the caller then leaves by its own way out.
@@ -1953,6 +1955,20 @@ index 00000000..578dee0e
 +        code: &[(0x7b_a630, Code::new(49, 0xe9bb_5020_bc43_c91e))],
 +        what: "an entity's table had no type check as its handle was resolved: none",
 +    },
++    // Open-addressed hash bucket deletion (`0x51d7610`) computes `r9d = first_empty - 1` (`rdx - 1`) to swap-shift
++    // the last occupied entry into `r11d`. When slot 0 is already empty (`rdx == 0`), `r9d` underflows to `0xffffffff`
++    // and `[r10 + rax]` faults. Jump to `0x51d7a8a` to mark slot `r11d` empty (`0x80`) and decrement the count in place.
++    Place {
++        name: "bucket_shift",
++        at: 0x51d_7dd4,
++        fault: Fault::EmptyBucketShift,
++        answer: Answer::At(0x51d_7a8a, None),
++        code: &[
++            (0x51d_7a7a, Code::new(63, 0xe940_419c_3128_7924)),
++            (0x51d_7dca, Code::new(14, 0x3422_6753_c2db_f1b1)),
++        ],
++        what: "a hash bucket's first slot was empty during deletion: cleared in place",
++    },
 +];
 +
 +/// Where the known image is, 0 without it or with the guard off.
@@ -2050,6 +2066,12 @@ index 00000000..578dee0e
 +                .map(u64::from_le_bytes)
 +                .is_none_or(|fn_ptr| (fn_ptr as usize).wrapping_sub(base) >= IMAGE);
 +            outside_table || outside_target
++        }
++        Fault::EmptyBucketShift => {
++            ctx.Rax == 0xffff_ffff
++                && ctx.R9 == 0xffff_ffff
++                && ctx.Rdx == 0
++                && read_failed(fault, Some(ctx.R10.wrapping_add(0xffff_ffff) as usize))
 +        }
 +        Fault::Stop => fault.ExceptionCode == EXCEPTION_BREAKPOINT,
 +        Fault::NoneFree => {
@@ -2259,6 +2281,10 @@ index 00000000..578dee0e
 +            }
 +            Fault::ReadsFrom(register) => *register(&mut ctx) = 0,
 +            Fault::NoTable | Fault::BadVtableSlot => (ctx.Rax, fault.ExceptionInformation[1]) = (0, 8),
++            Fault::EmptyBucketShift => {
++                (ctx.Rax, ctx.R9, ctx.Rdx, ctx.R10) = (0xffff_ffff, 0xffff_ffff, 0, 0x1_38e8_3fd0);
++                fault.ExceptionInformation[1] = ctx.R10.wrapping_add(0xffff_ffff) as usize;
++            }
 +            Fault::Stop => (fault.ExceptionCode, fault.NumberParameters) = (EXCEPTION_BREAKPOINT, 1),
 +            Fault::NoneFree => {
 +                (fault.ExceptionCode, fault.NumberParameters) = (EXCEPTION_BREAKPOINT, 1);
@@ -2584,6 +2610,11 @@ index 00000000..578dee0e
 +                Fault::ReadsWhere { .. } => {}
 +                Fault::ReadsFrom(register) => refused(&|_, ctx| *register(ctx) += 0x1000),
 +                Fault::NoTable | Fault::BadVtableSlot => refused(&|fault, _| fault.ExceptionInformation[1] += 8),
++                Fault::EmptyBucketShift => {
++                    refused(&|_, ctx| ctx.Rdx = 1);
++                    refused(&|_, ctx| ctx.Rax = 0);
++                    refused(&|fault, _| fault.ExceptionInformation[1] += 1);
++                }
 +                Fault::Stop => {}
 +                Fault::NoneFree => refused(&|_, ctx| ctx.Rax += 1),
 +            }
@@ -2676,6 +2707,11 @@ index 00000000..578dee0e
 +        ctx2.Rax = good_vt.as_ptr() as u64;
 +        fault2.ExceptionInformation[1] = usize::MAX;
 +        assert!(!answer(place, fake_base, &fault2, &mut ctx2, there));
++    }
++
++    #[test]
++    fn an_empty_bucket_shift_clears_in_place() {
++        assert_eq!(goes_on(0x51d_7dd4).0, 0x51d_7a8a);
 +    }
 +
 +    /// Goes to `at` with nothing in `rax`, as the lookup does after its last question; its own end takes the stack back

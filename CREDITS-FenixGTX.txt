@@ -1,4 +1,4 @@
-Fenix GTX Native & Launcher (v1.5.1) — Credits, Attribution & GPL-3.0 Provenance
+Fenix GTX Native & Launcher (v1.5.2) — Credits, Attribution & GPL-3.0 Provenance
 =====================================================================
 
 Fenix GTX Native & Fenix GTX Launcher are free software licensed under the

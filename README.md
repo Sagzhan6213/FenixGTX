@@ -2,7 +2,7 @@
   <img src="assets/fenix-logo.png" alt="Fenix GTX Logo" width="140" />
 </p>
 
-<h1 align="center">🔥 Fenix GTX Native & Launcher (v1.5.1)</h1>
+<h1 align="center">🔥 Fenix GTX Native & Launcher (v1.5.2)</h1>
 
 <p align="center">
   <a href="https://t.me/fenixgtx"><img src="https://img.shields.io/badge/Telegram-@fenixgtx-26A5E4?style=for-the-badge&logo=telegram&logoColor=white" alt="Telegram @fenixgtx" /></a>
@@ -21,7 +21,10 @@
 
 ---
 
-## Лаунчер 1.5.1 и Нативный движок · Fenix GTX
+## Лаунчер 1.5.2 и Нативный движок · Fenix GTX
+
+- **Новое в v1.5.2:**
+  - **Фикс вылета `fenix.exe+0x51d7dd4` (`0xc0000005`, `bucket_shift` в `title_faults.rs`):** защита от underflow индекса `rdx - 1 = 0xffffffff` при удалении из хэш-бакета движка, когда слот 0 уже пуст (`rdx == 0`) — элемент корректно помечается пустым на месте (`0x51d7a8a`) без падения.
 
 - **Новое в v1.5.1 — исправление вылетов Co-Op и движка (`0xc0000005`) + оптимизации 6 ГБ VRAM и non-ReBAR:**
   - **Фикс вылета Co-Op при посадке/выходе из машины (`fenix.exe+0x7ba64d`, `darner-coop/src/hook.rs`):** в `read_entity_velocity_direct` и `get_entity_script_handle` добавлена проверка активности сущности в пулах (`vehicle_pool`/`ped_pool`/`object_pool`) и валидности слота `vtable[1]` (`IsOfType`) до вызова `fn_get_entity_velocity_inner`.
