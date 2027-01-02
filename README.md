@@ -2,7 +2,7 @@
   <img src="assets/fenix-logo.png" alt="Fenix GTX Logo" width="140" />
 </p>
 
-<h1 align="center">🔥 Fenix GTX Native & Launcher (v1.5.0)</h1>
+<h1 align="center">🔥 Fenix GTX Native & Launcher (v1.5.1)</h1>
 
 <p align="center">
   <a href="https://t.me/fenixgtx"><img src="https://img.shields.io/badge/Telegram-@fenixgtx-26A5E4?style=for-the-badge&logo=telegram&logoColor=white" alt="Telegram @fenixgtx" /></a>
@@ -21,9 +21,19 @@
 
 ---
 
-## Лаунчер 1.5.0 и Нативный движок · Fenix GTX
+## Лаунчер 1.5.1 и Нативный движок · Fenix GTX
 
-- **Новое в v1.5.0 — база Darner v2026.12.30.01 (`ff37fe3a`) + порты Clancy v3.1.6–v3.1.18 + FUNK 3 EngineHook:**
+- **Новое в v1.5.1 — исправление вылетов Co-Op и движка (`0xc0000005`) + оптимизации 6 ГБ VRAM и non-ReBAR:**
+  - **Фикс вылета Co-Op при посадке/выходе из машины (`fenix.exe+0x7ba64d`, `darner-coop/src/hook.rs`):** в `read_entity_velocity_direct` и `get_entity_script_handle` добавлена проверка активности сущности в пулах (`vehicle_pool`/`ped_pool`/`object_pool`) и валидности слота `vtable[1]` (`IsOfType`) до вызова `fn_get_entity_velocity_inner`.
+  - **Новые защиты в `DARNER_FAULT_GUARD` (`title_faults.rs`):**
+    - `ped_prop` (`fenix.exe+0x4e3fa84`, `read 0x40`): безопасный возврат `0.0` при нулевом под-объекте педа после выхода из транспорта в Co-Op.
+    - `seat_state` (`fenix.exe+0x13b42cf`, `read 0x9c`): корректный выход из функции обновления состояния при нулевом целевом объекте.
+    - `entity_type` (`fenix.exe+0x7ba64d`): страховка от битого/короткого vtable при проверке типа сущности по хэндлу (возврат `NULL`).
+  - **Оптимизации 6 ГБ VRAM и non-ReBAR (`audit/native-gtx-150`):**
+    - Ограничение новых shared-куч текстур до 8 МиБ под давлением VRAM на малых картах, ограничение списков копирования и замедление низкоприоритетных загрузок текстур.
+    - Объединение смежных non-ReBAR копирований, переиспользование bound target storage при layout-переходах и фильтрация `inf` коэффициентов в нативном No-RT проходе.
+
+- **База v1.5.0 — Darner v2026.12.30.01 (`ff37fe3a`) + порты Clancy v3.1.6–v3.1.18 + FUNK 3 EngineHook:**
   - **Свежая база `TrustNo1/Darner` v2026.12.30.01 (`ff37fe3a`, +161 коммит поверх v1.4.1):**
     - **Packed Grass (PR #1386):** сжатие атрибутов травы вдвое без потери качества, ускорение проходов растительности.
     - **Многопоточная запись D3D12 (`DARNER_PC_RENDER_OFFLOAD`), фоновое освобождение ресурсов (`away.rs`), 8-клеточный цикл световых проб и 4× слоты задач движка:** меньше нагрузка на главный поток CPU и ниже статтеры при быстрой езде.

@@ -6,14 +6,14 @@ if "%ROOT:~-1%"=="\" set "ROOT=%ROOT:~0,-1%"
 cd /d "%ROOT%"
 
 set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
-set "DXC=d:\Games\GTAVI\Darner\native\dxc\dxc.exe"
+set "DXC=D:\Games\GTAVI\FENIX\native\dxc\dxc.exe"
 set "RUSTFLAGS=-C target-cpu=x86-64-v3"
 set "CFLAGS=/utf-8"
 set "CXXFLAGS=/utf-8"
-set "DARNER_D3D12_DIR=d:\Games\GTAVI\Darner\D3D12"
+set "DARNER_D3D12_DIR=D:\Games\GTAVI\FENIX\D3D12"
 set "DARNER_NATIVE_USUAL=%ROOT%\usual.bin"
-set "DARNER_BUILD=v1.5.0"
-set "DARNER_BUILD_ID=v1.5.0"
+set "DARNER_BUILD=v1.5.1"
+set "DARNER_BUILD_ID=v1.5.1"
 
 echo [1/2] Building native workspace (darner_native.dll + darner-native.exe)...
 cargo build --release --manifest-path "%ROOT%\native\Cargo.toml"

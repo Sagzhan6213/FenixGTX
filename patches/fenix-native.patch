@@ -34,6 +34,9 @@ index 09c802f3..636a43c3 100644
  [dependencies]
  darner-core.workspace = true
  darner-pe.workspace = true
+diff --git a/apps/darner/darner.ico b/apps/darner/darner.ico
+index 82552f88..2590dc22 100644
+Binary files a/apps/darner/darner.ico and b/apps/darner/darner.ico differ
 diff --git a/apps/darner/src/header.rs b/apps/darner/src/header.rs
 index 2cdc0306..3723682d 100644
 --- a/apps/darner/src/header.rs
@@ -209,7 +212,7 @@ index cab28462..5d23b405 100644
          std::fs::copy(Path::new(&windows).join("System32").join("version.dll"), folder.join(name)).unwrap();
 diff --git a/build-native.bat b/build-native.bat
 new file mode 100644
-index 00000000..dbcfb7c4
+index 00000000..2e08ab94
 --- /dev/null
 +++ b/build-native.bat
 @@ -0,0 +1,31 @@
@@ -221,14 +224,14 @@ index 00000000..dbcfb7c4
 +cd /d "%ROOT%"
 +
 +set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
-+set "DXC=d:\Games\GTAVI\Darner\native\dxc\dxc.exe"
++set "DXC=D:\Games\GTAVI\FENIX\native\dxc\dxc.exe"
 +set "RUSTFLAGS=-C target-cpu=x86-64-v3"
 +set "CFLAGS=/utf-8"
 +set "CXXFLAGS=/utf-8"
-+set "DARNER_D3D12_DIR=d:\Games\GTAVI\Darner\D3D12"
++set "DARNER_D3D12_DIR=D:\Games\GTAVI\FENIX\D3D12"
 +set "DARNER_NATIVE_USUAL=%ROOT%\usual.bin"
-+set "DARNER_BUILD=v1.5.0"
-+set "DARNER_BUILD_ID=v1.5.0"
++set "DARNER_BUILD=v1.5.1"
++set "DARNER_BUILD_ID=v1.5.1"
 +
 +echo [1/2] Building native workspace (darner_native.dll + darner-native.exe)...
 +cargo build --release --manifest-path "%ROOT%\native\Cargo.toml"
@@ -244,6 +247,58 @@ index 00000000..dbcfb7c4
 +copy /Y "%ROOT%\target\release\fenix.exe" "%ROOT%\dist\fenix.exe" >nul
 +echo Deployed fenix.exe to %ROOT%\dist\fenix.exe
 +exit /b 0
+diff --git a/crates/darner-coop/src/hook.rs b/crates/darner-coop/src/hook.rs
+index 6e960aae..e55427bf 100644
+--- a/crates/darner-coop/src/hook.rs
++++ b/crates/darner-coop/src/hook.rs
+@@ -7201,6 +7201,23 @@ fn read_local_player_active_weapon_hash(base: u64, rvas: &RvaTable) -> u32 {
+     trainer::safe_read::<u32>((item_info + rvas.item_info_hash) as usize).unwrap_or(0)
+ }
+ 
++/// Verifies `ent_ptr` has a readable vtable inside the game image whose slot 1 (`vt[1]`,
++/// the `IsOfType` virtual check invoked by `fenix.exe+0x7ba630`) points to code in `.text`.
++/// Prevents `0xc0000005` on freed/recycled 1-slot-vtable objects when resolving script handles.
++#[inline]
++fn has_valid_entity_vtable_slot1(base: u64, ent_ptr: u64) -> bool {
++    if base <= 0x10000 || ent_ptr <= 0x10000 {
++        return false;
++    }
++    trainer::safe_read::<u64>(ent_ptr as usize)
++        .filter(|&vt| vt >= base && vt.wrapping_sub(base) < 0x0AC0_0000)
++        .and_then(|vt| trainer::safe_read::<u64>((vt + 8) as usize))
++        .is_some_and(|fn_ptr| {
++            let off = fn_ptr.wrapping_sub(base);
++            (0x1000..0x0600_0000).contains(&off)
++        })
++}
++
+ /// Direct world-space linear velocity (`m/s`) — prefers native `ENTITY::GET_ENTITY_VELOCITY`
+ /// inner (`get_entity_velocity_inner(&mut Vec4A, &ScriptHandle, -1)`) so live `phCollider`
+ /// velocity is read accurately on Vehicles, Peds, AND Objects (falling back to `get_phys_vel_comp`
+@@ -7209,7 +7226,14 @@ fn read_entity_velocity_direct(base: u64, rvas: &RvaTable, ent_ptr: u64) -> Opti
+     if base <= 0x10000 || ent_ptr <= 0x10000 {
+         return None;
+     }
++    let is_live = trainer::is_entity_live_in_pool(base, rvas, rvas.vehicle_pool, ent_ptr)
++        || trainer::is_entity_live_in_pool(base, rvas, rvas.ped_pool, ent_ptr)
++        || trainer::is_entity_live_in_pool(base, rvas, rvas.object_pool, ent_ptr);
++    if !is_live {
++        return None;
++    }
+     if rvas.fn_get_entity_velocity_inner != 0
++        && has_valid_entity_vtable_slot1(base, ent_ptr)
+         && let Some(ent_h) = get_entity_script_handle(base, rvas, ent_ptr)
+     {
+         #[repr(C, align(16))]
+@@ -16593,7 +16617,7 @@ fn apply_vehicle_neon_enabled(base: u64, rvas: &RvaTable, enable: bool) {
+ 
+ /// Resolves a 16-byte-aligned engine `ScriptHandle` for any `CPed*`, `CVehicle*`, or `CObject*`.
+ fn get_entity_script_handle(base: u64, rvas: &RvaTable, ent: u64) -> Option<trainer::ScriptHandle> {
+-    if ent < 0x10000 || rvas.fn_get_script_handle_for_entity == 0 {
++    if ent < 0x10000 || rvas.fn_get_script_handle_for_entity == 0 || !has_valid_entity_vtable_slot1(base, ent) {
+         return None;
+     }
+     let mut handle = trainer::ScriptHandle::default();
 diff --git a/crates/darner-pack/src/lib.rs b/crates/darner-pack/src/lib.rs
 index a463b889..3c2f9c83 100644
 --- a/crates/darner-pack/src/lib.rs
@@ -472,6 +527,18 @@ index 00000000..ba74f318
 +        assert_eq!(f32::from_bits(ours[1]), 0.03);
 +    }
 +}
+diff --git a/docs/environment-variables.md b/docs/environment-variables.md
+index 5845fe5c..0ff81c42 100644
+--- a/docs/environment-variables.md
++++ b/docs/environment-variables.md
+@@ -425,6 +425,7 @@ With the mod **DualSense PS5** (`dualsense-ps5.dll` in the `mods` folder) the na
+ | `DARNER_PIX` | `0`, `1` (and the other words `DARNER_D3D12_DEBUG` takes) | `0` | **Not read by this version** (the engine before it did). Loads Microsoft PIX's capture libraries (`WinPixGpuCapturer.dll` and `WinPixTimingCapturer.dll` of the newest version under `%ProgramFiles%\Microsoft PIX`) before the device is made, so PIX can attach to the running process. Compiled pipelines kept on disk are kept apart from those of runs without it. |
+ | `DARNER_PIX_MARKERS` | `0`, `off`, `false`, `no`, `1`, `on`, `true`, `yes`, `log`, `all` (case and surrounding whitespace ignored; unknown values warn and fall back to default) | auto (forwards when PIX is attached via `DARNER_PIX` or PIX launch, off otherwise) | **Not read by this version** (the engine before it did). Controls decoding and forwarding of Xbox `SetMarker`/`BeginEvent`/`EndEvent`/`InsertGpuMarker` calls to the host D3D12 list/queue. When unset or empty, `DARNER_PIX` (or launching under PIX with `WinPixGpuCapturer.dll` / `WinPixTimingCapturer.dll` attached) forwards markers by default. `1`/`on`/`true`/`yes` forces forwarding without PIX attached (useful for RenderDoc/Nsight or manual profiling), `log` logs marker names via `tracing` without forwarding, `all` both forwards and logs, and `0`/`off`/`false`/`no` disables decoding and forwarding even when PIX is attached. Single-atomic check in release builds when off. |
+ | `DARNER_BYTE_VIEWS` | `0` | unset (on where supported) | **Not read by this version** (the engine before it did). `0` makes every buffer view by element instead of `ID3D12Device15::TryCreateShaderResourceView` byte-offset views. For bisecting `0x887A0005`. |
++| `DARNER_SHADER_CABLES` | `0` or `1` | `1` | Keeps all pixels in the two main power cable shaders to reduce fraying during upscaling. Set to `0` to restore the original noise-based coverage. Shadow, mirror and transparent passes are unchanged. |
+ | `DARNER_SHADER_OPT` | Decimal or `0x` hex bitmask | `127` (the default passes), plus the extra passes of `DARNER_OPT_MORE` | Selects cleanup passes on translated shaders; the number is the whole set. Bit 128 (loop-invariant code motion) is not in the default; add it to try it. Use `0` (with `DARNER_OPT_MORE=0` and `DARNER_GUARDED_SELECTS=0`) to disable all passes when isolating a translation problem. The extra passes one at a time, with `DARNER_OPT_MORE=0` (add 127 for the default passes, so `4223` is the default and 4096): 4096 a loop of one block that reads one lane's values at a time until its own match, the payload made before the loop, is the payload made once; 8192 reads of consecutive dwords of one read-only raw buffer in a block, with no write between and an address that cannot wrap, are one read of up to 4 dwords; 16384 the 176-byte interval lookup loop, in compute programs that require waves of 32, is shared out over the lanes that run; 32768 a heap handle made the same way in two blocks beside each other, its index alike in every lane, is made once in the block above both; 65536 a first-lane read of a value every lane holds alike is the value, and a heap handle whose index every lane holds alike is not marked non-uniform (not one a size query reads); 131072 a raw read of more dwords than are used reads up to the last used one; 524288 a two-armed branch whose arms hold a few instructions without an effect runs them in the block above and selects at the join; 1048576 a block reached by one jump alone joins the block before it; 2097152 selects of selects under two conditions are one select under both, and an operation both sides of a select share comes out of it; 4194304 a barrier right after one that covers it, with no memory access between, is left out; 16777216 in a program with a loop that counts from a constant, an integer that can only have one value is that constant, and a comparison that comes out one way for every value its operands can have is that outcome (up to 16 values each are followed, so a register written by a counted index is looked for only among the registers the count reaches; `DARNER_OPT_MORE=0` with `DARNER_SHADER_OPT=41939071` is everything but this pass); 33554432 the group barriers of a program in which nothing can have read or written a UAV before any of them ask for no UAV fence. (262144 runs nothing: pass 2 does that work.) 8388608 is the pass of `DARNER_GUARDED_SELECTS`. |
+ | `DARNER_OPT_MORE` | `0`, `1` | on (`0` turns it off) | Adds every extra cleanup pass (the bits from 4096 up except 8388608, which is `DARNER_GUARDED_SELECTS`; see `DARNER_SHADER_OPT`) to what `DARNER_SHADER_OPT` gives. Each pass is exact (same values, same effects); `0` leaves only the default passes. Two programs keep the default passes whatever this says (the deferred lighting pass and one particle compute pass). The default passes also fold "does some lane" of false and "does every lane" of true (pass 2 of `DARNER_SHADER_OPT`), so that happens with `0` and in those two programs too. Part of the shader cache key. |
+ | `DARNER_GUARDED_SELECTS` | `0`, `1` | on (`0` turns it off) | A register written under a lane mask is a select between the new and the old value. Where everything that reads the result is itself under the same mask, the select is left out and its side read directly (under the opposite mask, the old value). Loads, stores, samples, handles, wave and quad operations and joins at the head of a loop never count as under a mask of their own result. `0` gives the translation made without the pass. The two programs `DARNER_OPT_MORE` leaves alone are left alone here too. Part of the shader cache key. Goes once measured: for good where it gains, else removed. |
 diff --git a/native/Cargo.lock b/native/Cargo.lock
 index e024d5d6..6b1673fa 100644
 --- a/native/Cargo.lock
@@ -1306,10 +1373,10 @@ index e7037d03..2734c4cc 100644
  pub use replay::{MAX_ADDED, detour_found, replay_bytes, replay_dirty, replay_for, replay_install, replayed};
 diff --git a/native/crates/darner-loader/src/title_faults.rs b/native/crates/darner-loader/src/title_faults.rs
 new file mode 100644
-index 00000000..63db1da2
+index 00000000..578dee0e
 --- /dev/null
 +++ b/native/crates/darner-loader/src/title_faults.rs
-@@ -0,0 +1,1324 @@
+@@ -0,0 +1,1439 @@
 +//! Places where the title's own code reads through nothing, or stops itself, on a PC and not on the console, and goes
 +//! on with an answer the title has itself for "there is none" (Series X 1.0.2.1). On unless `DARNER_FAULT_GUARD=0`;
 +//! `DARNER_FAULT_GUARD_SKIP` names those to leave alone.
@@ -1402,6 +1469,9 @@ index 00000000..63db1da2
 +    ReadsFrom(Register),
 +    /// The call of an object's second function (`[rax + 8]`), where `rax` is no table of the title's.
 +    NoTable,
++    /// The call of an object's second function (`[rax + 8]`), where `rax` is no table of the title's
++    /// or its second slot `[rax + 8]` does not point into the title's image (e.g. a 1-slot vtable).
++    BadVtableSlot,
 +    /// A stop of the title's own (`int3`).
 +    Stop,
 +    /// The same, where the head of a list of free contexts (`eax`) says there is none. (`rsi` tells the way there from
@@ -1411,11 +1481,14 @@ index 00000000..63db1da2
 +
 +/// Bytes read in the place of an object that is not there, on a boundary any of the title's reads can ask for.
 +#[repr(C, align(64))]
-+struct Bytes([f32; 16]);
++struct Bytes([f32; 32]);
 +
 +/// Bounds, least and most, that hold nothing.
-+static NO_ROOM: Bytes = Bytes([1., 1., 1., 0., -1., -1., -1., 0., 0., 0., 0., 0., 0., 0., 0., 0.]);
-+static ZEROS: Bytes = Bytes([0.; 16]);
++static NO_ROOM: Bytes = Bytes([
++    1., 1., 1., 0., -1., -1., -1., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
++    0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
++]);
++static ZEROS: Bytes = Bytes([0.; 32]);
 +
 +/// The part with a vehicle's items as the title makes it new, before it fills it in from the vehicle's model: memory set to 0,
 +/// and then what +0x32fc90 writes (the list at 0x320) and, called by it, +0xb9850 and +0xb98f0 (the rest). Of that, what the
@@ -1443,6 +1516,8 @@ index 00000000..63db1da2
 +    NameLeftOut(usize),
 +    /// At this place once this is so, which is asked for [`WAIT`] at the most; if it does not come, not at all.
 +    Wait { until: fn(&CONTEXT) -> bool, then: usize },
++    /// Unwinds a `push rsi; push rdi; push rbx; sub rsp, stack` frame and jumps to `ret_at` (`ret`).
++    UnwindRbxRdiRsi { stack: u64, ret_at: usize },
 +}
 +
 +struct Place {
@@ -1526,7 +1601,7 @@ index 00000000..63db1da2
 +    Place { name: "junction", at, fault: reads(rax, 0x8c), answer: Answer::At(then, None), code, what }
 +}
 +
-+static PLACES: [Place; 41] = [
++static PLACES: [Place; 44] = [
 +    // The kind of a streamed object: three tables are asked for its number, and only the first two answers are tested.
 +    // Met at the end of the loading, on some PCs at every start. The caller asks a table with the kind; 255 is the one
 +    // number that table answers "none" for, and the caller then leaves by its own way out.
@@ -1841,6 +1916,43 @@ index 00000000..63db1da2
 +        &[(0x4f4_a5ee, Code::new(55, 0xacb3_67ff_494c_009a)), (0x4f4_a742, Code::new(7, 0x5236_6b1c_4c91_b3f1))],
 +        "a vehicle's junction was gone as the vehicle set out for it: as one without a way in",
 +    ),
++    // A character's sub-object float getter (`mov rax, [rcx+0x68]; vmovss xmm0, [rax+0x40]; ret`) called when
++    // `[rcx+0x68]` is null (met after exiting a vehicle in Co-Op): reads 0.0 from ZEROS and returns cleanly.
++    Place {
++        name: "ped_prop",
++        at: 0x4e3_fa84,
++        fault: reads(rax, 0x40),
++        answer: Answer::Instead(&ZEROS),
++        code: &[
++            (0x4e3_fa80, Code::new(10, 0x267e_d9b1_6578_a20b)),
++            (0x4e3_fa60, Code::new(25, 0x9397_f13e_95b3_050d)),
++        ],
++        what: "a character's sub-object was gone as its float value was read: 0",
++    },
++    // Void state-update routine (`0x13b4260`) reads `[rsi+0x28]` and dereferences `[rax+0x9c]` without a null check
++    // before tail-calling `0x13b42f0`. When `[rsi+0x28]` is null, unwinds the saved `rbx/rdi/rsi` frame and returns.
++    Place {
++        name: "seat_state",
++        at: 0x13b_42cf,
++        fault: reads(rax, 0x9c),
++        answer: Answer::UnwindRbxRdiRsi { stack: 0x20, ret_at: 0x13b_430e },
++        code: &[
++            (0x13b_4260, Code::new(7, 0xe38b_79e4_3fe6_f432)),
++            (0x13b_42cb, Code::new(36, 0x293b_2e58_a592_e105)),
++            (0x13b_42f0, Code::new(31, 0x59df_edb7_6d89_7efd)),
++        ],
++        what: "an object's target was gone before its state was updated: left out",
++    },
++    // Handle-to-entity type check (`0x7ba630`) calls `[rax+8]` (`IsOfType`) on a resolved handle; if the object was
++    // recycled to a 1-slot vtable or destroyed, `[rax+8]` is not a valid code pointer. Return null via `0x7ba65d`.
++    Place {
++        name: "entity_type",
++        at: 0x7b_a64d,
++        fault: Fault::BadVtableSlot,
++        answer: Answer::At(0x7b_a65d, None),
++        code: &[(0x7b_a630, Code::new(49, 0xe9bb_5020_bc43_c91e))],
++        what: "an entity's table had no type check as its handle was resolved: none",
++    },
 +];
 +
 +/// Where the known image is, 0 without it or with the guard off.
@@ -1927,6 +2039,18 @@ index 00000000..63db1da2
 +            (read_failed(fault, Some(slot)) || read_failed(fault, Some(usize::MAX)))
 +                && (ctx.Rax as usize).wrapping_sub(base) >= IMAGE
 +        }
++        Fault::BadVtableSlot => {
++            let slot = ctx.Rax.wrapping_add(8) as usize;
++            let fault_matches = read_failed(fault, Some(slot)) || read_failed(fault, Some(usize::MAX));
++            if !fault_matches {
++                return false;
++            }
++            let outside_table = (ctx.Rax as usize).wrapping_sub(base) >= IMAGE;
++            let outside_target = number::<8>(ctx.Rax.wrapping_add(8))
++                .map(u64::from_le_bytes)
++                .is_none_or(|fn_ptr| (fn_ptr as usize).wrapping_sub(base) >= IMAGE);
++            outside_table || outside_target
++        }
 +        Fault::Stop => fault.ExceptionCode == EXCEPTION_BREAKPOINT,
 +        Fault::NoneFree => {
 +            fault.ExceptionCode == EXCEPTION_BREAKPOINT
@@ -1993,6 +2117,16 @@ index 00000000..63db1da2
 +                std::thread::sleep(Duration::from_millis(1));
 +            }
 +            ctx.Rip = (base + then) as u64;
++        }
++        Answer::UnwindRbxRdiRsi { stack, ret_at } => {
++            let Some(saved) = number::<24>(ctx.Rsp.wrapping_add(stack)) else {
++                return false;
++            };
++            ctx.Rbx = u64::from_le_bytes(saved[0..8].try_into().unwrap());
++            ctx.Rdi = u64::from_le_bytes(saved[8..16].try_into().unwrap());
++            ctx.Rsi = u64::from_le_bytes(saved[16..24].try_into().unwrap());
++            ctx.Rsp = ctx.Rsp.wrapping_add(stack + 24);
++            ctx.Rip = (base + ret_at) as u64;
 +        }
 +    }
 +    true
@@ -2124,7 +2258,7 @@ index 00000000..63db1da2
 +                fault.ExceptionInformation[1] = field as usize;
 +            }
 +            Fault::ReadsFrom(register) => *register(&mut ctx) = 0,
-+            Fault::NoTable => (ctx.Rax, fault.ExceptionInformation[1]) = (0, 8),
++            Fault::NoTable | Fault::BadVtableSlot => (ctx.Rax, fault.ExceptionInformation[1]) = (0, 8),
 +            Fault::Stop => (fault.ExceptionCode, fault.NumberParameters) = (EXCEPTION_BREAKPOINT, 1),
 +            Fault::NoneFree => {
 +                (fault.ExceptionCode, fault.NumberParameters) = (EXCEPTION_BREAKPOINT, 1);
@@ -2416,7 +2550,11 @@ index 00000000..63db1da2
 +    #[test]
 +    fn any_other_fault_stays_a_crash() {
 +        // (Those that look at more of the title than registers have tests of their own.)
-+        let alone = |place: &&Place| !matches!(place.fault, Fault::ReadsWhere { .. }) && place.name != "names";
++        let alone = |place: &&Place| {
++            !matches!(place.fault, Fault::ReadsWhere { .. })
++                && !matches!(place.answer, Answer::UnwindRbxRdiRsi { .. })
++                && place.name != "names"
++        };
 +        for place in PLACES.iter().filter(alone) {
 +            let (fault, ctx) = faulting(place);
 +            assert!(answer(place, BASE_AT, &fault, &mut { ctx }, there), "{:#x}", place.at);
@@ -2445,7 +2583,7 @@ index 00000000..63db1da2
 +                }
 +                Fault::ReadsWhere { .. } => {}
 +                Fault::ReadsFrom(register) => refused(&|_, ctx| *register(ctx) += 0x1000),
-+                Fault::NoTable => refused(&|fault, _| fault.ExceptionInformation[1] += 8),
++                Fault::NoTable | Fault::BadVtableSlot => refused(&|fault, _| fault.ExceptionInformation[1] += 8),
 +                Fault::Stop => {}
 +                Fault::NoneFree => refused(&|_, ctx| ctx.Rax += 1),
 +            }
@@ -2481,6 +2619,7 @@ index 00000000..63db1da2
 +                Answer::ByAnswer(none, some) => vec![*none, *some],
 +                Answer::Instead(_) | Answer::AsNew => vec![],
 +                Answer::NameLeftOut(then) | Answer::Wait { then, .. } => vec![*then],
++                Answer::UnwindRbxRdiRsi { ret_at, .. } => vec![*ret_at],
 +            };
 +            on.push(place.at);
 +            for (at, code) in place.code {
@@ -2494,6 +2633,49 @@ index 00000000..63db1da2
 +            on.retain(|on| *on != place.at + 1);
 +            assert!(on.is_empty(), "{on:#x?}");
 +        }
++    }
++
++    #[test]
++    fn a_missing_ped_prop_reads_zero() {
++        let (at, ptr) = goes_on(0x4e3_fa84);
++        assert_eq!(at, 0x4e3_fa84);
++        assert!(0x40 + 4 <= size_of::<Bytes>());
++        // SAFETY: the bytes the register now holds the address of.
++        assert_eq!(unsafe { *((ptr + 0x40) as *const f32) }, 0.0);
++    }
++
++    #[test]
++    fn a_missing_seat_state_target_unwinds_and_returns() {
++        let place = place(0x13b_42cf);
++        let frame: [u64; 8] = [0, 0, 0, 0, 0x1111, 0x2222, 0x3333, 0xdead_beef];
++        let (fault, mut ctx) = faulting(place);
++        ctx.Rsp = frame.as_ptr() as u64;
++        assert!(answer(place, BASE_AT, &fault, &mut ctx, there));
++        assert_eq!((ctx.Rbx, ctx.Rdi, ctx.Rsi), (0x1111, 0x2222, 0x3333));
++        assert_eq!(ctx.Rsp, frame.as_ptr() as u64 + 0x38);
++        assert_eq!(ctx.Rip, (BASE_AT + 0x13b_430e) as u64);
++    }
++
++    #[test]
++    fn a_bad_entity_vtable_slot_returns_none() {
++        let place = place(0x7b_a64d);
++        // 1-slot vtable whose second slot holds non-canonical garbage (like 0x66c7160 in crash dump).
++        let bad_vt: [u64; 2] = [(BASE_AT + 0x21b_9c10) as u64, 0x93d7_ddd3_c6c6_c8fa];
++        let (mut fault, mut ctx) = faulting(place);
++        ctx.Rax = bad_vt.as_ptr() as u64;
++        fault.ExceptionInformation[1] = usize::MAX;
++        assert!(answer(place, BASE_AT, &fault, &mut ctx, there));
++        assert_eq!(ctx.Rip, (BASE_AT + 0x7b_a65d) as u64);
++        // A real vtable inside the image whose slot 1 is also inside the image stays a crash.
++        let mut good_vt: [u64; 2] = [0, 0];
++        let fake_base = (good_vt.as_ptr() as usize).saturating_sub(0x600_0000);
++        good_vt = [(fake_base + 0x1000) as u64, (fake_base + 0x2000) as u64];
++        let (mut fault2, mut ctx2) = faulting(place);
++        ctx2.Rip = (fake_base + place.at) as u64;
++        fault2.ExceptionAddress = ctx2.Rip as *mut _;
++        ctx2.Rax = good_vt.as_ptr() as u64;
++        fault2.ExceptionInformation[1] = usize::MAX;
++        assert!(!answer(place, fake_base, &fault2, &mut ctx2, there));
 +    }
 +
 +    /// Goes to `at` with nothing in `rax`, as the lookup does after its last question; its own end takes the stack back
@@ -2646,135 +2828,60 @@ index 616c35a8..a688fa04 100644
  windows = { workspace = true, features = ["Win32_UI_WindowsAndMessaging"] }
  
  [lints]
+diff --git a/native/crates/darner-pc/build.rs b/native/crates/darner-pc/build.rs
+index 4e5aff5e..0a8b6003 100644
+--- a/native/crates/darner-pc/build.rs
++++ b/native/crates/darner-pc/build.rs
+@@ -282,7 +282,32 @@ fn switches() {
+     std::fs::write(Path::new(&out).join("switches.rs"), format!("const READ: &[&str] = &{names:?};\n")).expect("writing switches.rs");
+ }
+ 
++/// The native renderer embeds this pass independently of the game's program pack.
++/// Keep SDK-less builds possible with the shipped shader.
++fn measured_light() {
++    println!("cargo:rerun-if-env-changed=DXC");
++    println!("cargo:rerun-if-changed=shaders/estimate.hlsl");
++    println!("cargo:rerun-if-changed=shaders/estimate_measured.dxil");
++    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("estimate_measured.dxil");
++    let sdk = Path::new(r"C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\dxc.exe");
++    let compiler = std::env::var_os("DXC").filter(|path| !path.is_empty()).or_else(|| sdk.is_file().then(|| sdk.as_os_str().to_owned()));
++    let status = std::process::Command::new(compiler.as_deref().unwrap_or_else(|| std::ffi::OsStr::new("dxc")))
++        .args(["-HV", "2018", "-T", "cs_6_6", "-E", "measured", "-Fo"])
++        .arg(&out)
++        .arg("shaders/estimate.hlsl")
++        .status();
++    match status {
++        Ok(code) if code.success() => {}
++        Err(e) if compiler.is_none() && e.kind() == std::io::ErrorKind::NotFound => {
++            println!("cargo:warning=DXC unavailable, using the shipped light pass without infinite-value filtering");
++            std::fs::copy("shaders/estimate_measured.dxil", out).expect("the shipped light pass");
++        }
++        other => panic!("compiling estimate.hlsl (measured): {other:?}"),
++    }
++}
++
+ fn main() {
++    measured_light();
+     println!("cargo:rustc-check-cfg=cfg(darner_profile_train)");
+     println!("cargo:rerun-if-env-changed=DARNER_PROFILE_TRAIN");
+     if std::env::var("DARNER_PROFILE_TRAIN").as_deref() == Ok("1") {
+diff --git a/native/crates/darner-pc/shaders/estimate.hlsl b/native/crates/darner-pc/shaders/estimate.hlsl
+index 913c2af9..6bfdcaed 100644
+--- a/native/crates/darner-pc/shaders/estimate.hlsl
++++ b/native/crates/darner-pc/shaders/estimate.hlsl
+@@ -785,7 +785,8 @@ void measured(uint3 id : SV_DispatchThreadID) {
+     float3 least = min(max(room, 0.0) * level * 3.5449077, 65000.0);
+     uint2 was = records.Load2(id.x * 56);
+     float3 mean = float3(f16tof32(was.x), f16tof32(was.x >> 16), f16tof32(was.y));
+-    mean = float3(isnan(mean.x) ? 0.0 : mean.x, isnan(mean.y) ? 0.0 : mean.y, isnan(mean.z) ? 0.0 : mean.z);
++    // A non-finite half would survive the floor and contaminate every later measurement.
++    mean = float3(isfinite(mean.x) ? mean.x : 0.0, isfinite(mean.y) ? mean.y : 0.0, isfinite(mean.z) ? mean.z : 0.0);
+     uint3 now = f32tof16(max(mean, least));
+     records.Store2(id.x * 56, uint2(now.x | now.y << 16, now.z | (was.y & 0xffff0000)));
+ }
 diff --git a/native/crates/darner-pc/shaders/nis.dxil b/native/crates/darner-pc/shaders/nis.dxil
-index 36e99a58b26340603ba8729a381e6c63deb00212..863fc154fff12e928ab662df13e9b3131b967881 100644
-GIT binary patch
-delta 4499
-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
-SGfxq?pHWC_A?LdhoBsn`QWcy4
-
-delta 3304
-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
-
+index 36e99a58..863fc154 100644
+Binary files a/native/crates/darner-pc/shaders/nis.dxil and b/native/crates/darner-pc/shaders/nis.dxil differ
 diff --git a/native/crates/darner-pc/shaders/nis/NIS_Scaler.h b/native/crates/darner-pc/shaders/nis/NIS_Scaler.h
 index 02f645c2..e8f47352 100644
 --- a/native/crates/darner-pc/shaders/nis/NIS_Scaler.h
@@ -2830,136 +2937,8 @@ index 02f645c2..e8f47352 100644
  #if NIS_HDR_MODE == NIS_HDR_MODE_LINEAR
              const NVF kEps = 1e-4f * kHDRCompressionFactor * kHDRCompressionFactor;
 diff --git a/native/crates/darner-pc/shaders/nis_hdr.dxil b/native/crates/darner-pc/shaders/nis_hdr.dxil
-index b61134f8ade09111dc435de5d1bfced66763a9fb..d521a49faf362f6b17258278ff313183b3f7efe6 100644
-GIT binary patch
-delta 4555
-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
-
-delta 3332
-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
-Kmb+`x{_<bvmwG1v
-
+index b61134f8..d521a49f 100644
+Binary files a/native/crates/darner-pc/shaders/nis_hdr.dxil and b/native/crates/darner-pc/shaders/nis_hdr.dxil differ
 diff --git a/native/crates/darner-pc/shaders/screen.hlsl b/native/crates/darner-pc/shaders/screen.hlsl
 index 6bb9d9d4..cc920d77 100644
 --- a/native/crates/darner-pc/shaders/screen.hlsl
@@ -3149,463 +3128,14 @@ index 6bb9d9d4..cc920d77 100644
          Texture2D<float4> laid = ResourceDescriptorHeap[over];
          // (Two pixels of the black are under the interface's edge.)
 diff --git a/native/crates/darner-pc/shaders/screen_corner.dxil b/native/crates/darner-pc/shaders/screen_corner.dxil
-index 8c45b06e31c2798f7e4300c0d4f31e461860d374..29b4acbc65c5a1ad6afbd65944cfed15ef054d90 100644
-GIT binary patch
-delta 659
-zcmaFBb3)9@CBn%$^>{|<VQtgc+g1C1ryp<r$jHFJ;K9wnzz(EsfY=9!JAn8I5Jvzd
-zP1qP10@x;+^|AH<MQkRXv}R<O_}5=EIK(mJ3JU{68UrJPDNvnDgr^T1kQM-{+5;4K
-zaz1cRk%xgnXY)kH7)C~p$?urd6o7mNBe@wOl7c=HdN|eGkFhw<64GcBY%tR3f27f(
-zG}(|@xSpX>f`K6ss8WjAXM!7(@R5F={5NlXc~p+6vK@0hrlxjGRgIm+^^97Nn;YA4
-z9raXa0Uv?3#3lm)>6XSB3Oq;I4jO3OIGZaW&@@AV;{aR2;RK!2Z4EaKc)W}qBNp)<
-zbWVQbdv2{y-{~n=r-#mziIt2Ky2#QPp~k_oS<yhPp2Nl1QKE<UkZDc?Pv#=6>;*jB
-zw*^vSmaW;h;NG)KFD~7?qsGx<?5Hr0lZnw+pe?z%pjKKe`SGq((l&>gnt2^1awJR)
-z8O%hyfI;VQxaX~IPhOwvtlKho@315~WSm(#w|3*ii!;2ff6rPxTY-nOdzXp%uAQ8R
-z7UTq+YA|Rvu6Jlw<h_!>dt(8Y^z7K#-cpe>rSDErSmD(6JSkkweEPR%W~vIaCOq7E
-zqjlrWsV99od#q9_^olbQQ&Nk3^HWlDf|-^GNzUVrm5Yg-F#EQ2tVHas*|+aZS+LR>
-zXu|Zcvgs~nuHtUtW~vphfTm2@dGX{^$GuB;UOel|d29i<B=5Y_H=^fC$IiTSXG#O_
-z=0ui!Mg?GGFnBlydx(G-K(N$W@RiYF)veBF@6XqJ#(aKr2IFBy#zm8LnAH^sMc3pa
-M=8v0GSpF~q07dia^Z)<=
-
-delta 160
-zcmX>h_JGICCBn&>(U8Y<pa0t}ik#s;*E5^4GcqtRB(O0s01<-)5PJY|3lJXwVjrMn
-z2IEAlK30&3$;7kPlLZ((WIP;$Jw$*4AW*X6u9MGmzKL6NZ)j(Jn)GIK0NY_k#-_<4
-z9P08e{XF?^-um*W9AiE1x{S^3n5r5Zi))&iy1UvkH#fD((HtK)A7;sAoV<f;0szF0
-BEy@4@
-
+index 8c45b06e..29b4acbc 100644
+Binary files a/native/crates/darner-pc/shaders/screen_corner.dxil and b/native/crates/darner-pc/shaders/screen_corner.dxil differ
 diff --git a/native/crates/darner-pc/shaders/screen_pane.dxil b/native/crates/darner-pc/shaders/screen_pane.dxil
-index ab7b0865e0bcdba2f2fcc764bb670b6878a3ba41..083f9e01f6383179e7a478dd0038d8cd0f1ead7f 100644
-GIT binary patch
-delta 1725
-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
-NLD*a2fX(pz`X7TuP00WN
-
-delta 920
-zcmaE%@j=4OCBn(sfFnY1t@Ghq{;Qf3eZ1RC85tND3V0Y8*nqSJ5PJY|3lJXw;s&7P
-z9L9-OeXKixJd=qRg(p5xnaso3;OgNR>>&aa1A$Ms&sB@uT=(~1$>TduQVMpuM0om~
-z;bLG&1Ile?VqgIA*?=Yq0Qp;h;!e&7?kNIoT(x;8=RYP!uE{%ijOAVWdGg=9_2p4H
-z#(La!8JpWNRW&vi*EBVCceQ11Zfcvkc}*EN+w-Y1)&Bz;Bh2Eg12Rqzh(-Ds0s>i7
-z9b6<ueHy1Mbr785=6KcNrsx}olYCR6fAXJU5OLC+;=OVTGjB3Wjr8ho=57Mr2D_@0
-zSr*A{UIFCH*RrijW>J`T8z^IN??E3>#$;9ZW^=cOU#V;Al3BE?+di2y8MqZZetV-R
-zxt>Mg#Jfz19>E3$jz{+;7&)4<`PhKkIW~PYcVlQOncaL4D7a|Zk6yto&*n5IINX(S
-zl5{ENxZwPN<ABVO&o**EXDD*ERj@0waWFI`D6rKtupO4$a<GGusX;-agHfa9-~skL
-zgQNlm1rD}(8a<8$JrXJm98HY}x#r9NXq1<2IN0F`QYx{Qfvx@nd%gghG8;S4qzy9<
-zN%Ab1+$yLRbcacn<3z_nMxZK<9Rci2L5#|xJOPbzcOYUFTNBtr&5{;?Y~a`b;;3-O
-zQRBqH3@3&V2Cj&MvM*SjMGLtj8s&hDs|VSu4hBqJGWoBdv_>1>3J10)2D1bh4huHQ
-za@^N(R$x(PV*}bPu+v#X0OAaToy?ORghW^uRT{J=PWBU$V~m)bD<m#)kj-{NKX0{y
-zyz~zTJE*RY%sM=i=Lkt?as$l>`0A|3<1~S5)dntQHn70YW<7!C3ta0yzy$stp8P^c
-zmL)}Kr@`cZLh_9JCd&zn>)d$2^=acn(I?5wIw#VP9AIz|;8`?XqCFA9RGOgxV=kJZ
-zF*!%r#Z5%)n?a9+1Tat?Rm8r-m?mOB3~p@T`?Rr9_DQm{HQcDpH(>gewmg6_7j1bl
-z`J1qj14rzfBaw5C`U5@B3G_q5g`=Kxjz-=&VvsZe6uJ;;RzD6D=@!=pV8R6h002NR
-A@c;k-
-
+index ab7b0865..083f9e01 100644
+Binary files a/native/crates/darner-pc/shaders/screen_pane.dxil and b/native/crates/darner-pc/shaders/screen_pane.dxil differ
 diff --git a/native/crates/darner-pc/shaders/screen_texel.dxil b/native/crates/darner-pc/shaders/screen_texel.dxil
-index 9f058e52af9871580b5f70c74e2a635d6dcceb49..56c90f86b821f67464ddd28fad0ee787773ade8c 100644
-GIT binary patch
-literal 18684
-zcmeIZc~n!^*D#!kn*d1&qk#YkB1n~Lm>tsuFruPGafsF-5J9x4h>EDuW?+aIO;l7w
-ztHGhAN)_sC)h2)h6cxv&)&UTQBDDdn4c69o-*9j2Z&>fQzVEN+TkBy#vd=mDo?*{>
-z-$SA#J|VpDNke|b*pDq?gzw*soVt)mAQ0Xq5eQWH9tD5N@TY;ldic}AV3sR^Pym0a
-z;&FT$^uZ4a{TP=zHX<6n(dV&#LKr##KWHD>4iN}$7?3)BUdqzt3s)>$x`goQ|K(ZX
-zKcB_sfM=(s<u1rr0qvC3>3k!6qkH{tKkwlO?I#k^-+%r2XB#~P8~*Hv`3D*Uga3((
-zb}_Mj`&n0H<Y#2}ofGY5VPohQk&s9xQ$BP+n}w19r7!x2|D;Y8O}*_*AY?+vO4vlA
-zWLz==i=uO#hyM5k<HI02fshSjt}32=pPn#ARR(VnHB!bQtjOV8i3Ri!Cz@{{Wn;R6
-zJ%$v&)iu7J73npM#-893nXXCFd+`#)nnMKN$oP&VrrtfcK1DQHsclm~DWOD&k;y;+
-z^gJAGD@r!1kW|Siu%aNDx0qjq0$hS~C1D)kp=a<^N#l9RGz37x1|ESh5xyh)Yn*xW
-z3n`w#2MgfiaY2RN%OhE<buFk*W}P?Dgw6z)Ou|!|QM#G%QG<|`DAG@+D|ni8UO~y)
-zqAUBVi}mkVSw)3HW#m{^X?hT?sN(5YZ9N0Kf(CpMa&UXuyY^F)Bj|NPuO~r1Djp4f
-z2Q?>zU*XfqA{KdE23w=7jHlQ0_0#l9c2OD|som^1<cr$C_@1+y22D@z+4!@#o=;B*
-zicSy88oB7qJLk2urf0E-B^#Q?F5$RSM6AN+nnK=hr|=aA6qiu?Z`xC=2`$j;g{(q}
-z#_6EdfR7$zEJPAnl*zD9u_`E+CuNJ+MeapyB<5s_i2jUEuNzJ$E17kCdg;Rf6Wv3S
-z1+M(-@rhlOWQq%I)-6R@Fu@6E=INDdEM6fkj?F4woka$iaV&+oxP`d}J_&AX_|#kj
-zbvci^SkGLB1Nk_xOiD!&T99A<ftDwvu8~q#v>;De)Vw}SDHCSs!+Z)u1}fkzZe_we
-z*bMfbguM>sB@l{6AuPM@!WIei)hr$Xmt%HMw9wJucPJHh)j`pujlo1BABEt@s4pgw
-zcy^FLPz33mC_=13NC>3U6nLX(6o=(75cJifcm%sh!7#h0fcVcnG!i~M^_?&PFd_rX
-z*uL(`daZNl*ak{M|M3R4nBX$ZK)+n!HGV(KWk28LV04K=>hiV1<r{-bRg23}s|(-2
-zC%Z%&Qphf`h8*(c0~VL*2WE>d7nW=dQ^&K3VXX8;iu)uAg_6iyi6|_-ghl2^TKh19
-z;-)XU=hYzpf5NvPIax0zdDiRbOS^uZNFUG;f;5b22n}rr38hlTG>2-%V#FLiFe8DL
-z%+h44gu^%m$}%47I%4978Luv8vs7igN@W0_UCv{*AoVFeb!@gYp(UAR0md}nXxe^b
-zQ^jJTmKv!w5n?Gf5E8+Ep-PXeHtxT+sVaGiN|@+LiHB!zQIv*I8a*IesJR?DB>Yy=
-z`Jc8oO=M{nk>hiwuS(k`ZfAb11#}6A)qdRAS{u3PQot;~IX_X9XJUB;Y>6x<W0yF6
-z$i!pWDxuVq(tkIPbq^^FBVVB(4Zn4bz>u^YI=THSOt_dFU#UEa%-FHezxn3#P#Wbl
-zG3cH#S3USjv`=o@{Ipz8%Ko1ftQ_ej)AkI%4Uyj+|IV4zwpgecUj4lFa^$9l-Lvn_
-zEdQCJw8e%M1V~oFx_L;JP!zsYB~+M@f=2QLH&`-Dv;FF!E!$y1zD2>3OMgdab3PRv
-zb<UX-guo%(!c)$Cmn@U*Xb{f`{ljVCjMy3CI1#TwN{-j4VqE&|SUBMM&HLyEeX~<E
-zQ>v5OE=T@K4;N%E%wCa^J8$`l+>9j)R%F3$>9IV@Ajvl<0qTcLOdis_xC)3+278e>
-zZS;n{XtWp3-e@YkdINS71-m&ay-*9g@jY{T__<@lPw<DIi9GF0Qo^qK`-IPgT?G^S
-ziIFG~@1|5OYEeydopGunJ$5L)k;kyKGCB-QtJLis&nv0TYifnJG|eYFtxlS9nlEB0
-z7{($~i_;tntE;vst<h<28Sex!Fq<Y<I?eH&>&w~s(UGB*r_V;8I}vx<Ilde5EFdvs
-zDGihgjoLXrh{~Z{xmV3@<1rr#nNRqo>NMuF>L4LC)Zr^V3(}dPv;x0uR(PJJn%&7`
-zz7R5>+A)8v4$3KJB#byu=8JOFBP=|2cXdUhQ;wo|T%bnNRCsn%g`NE|hO~w^KH@ka
-zwM8+e{Ad3M_bJLOvd6+DE0%jwY8hG0hrV1_v*kwFgpq%i9|(@0QS`?pz!w)BrT=#2
-z*NI0rjhR!<d2k=u5ZGx7d`aZ?h`4W*+!h0O#1}&K7mY$yz~SnepH7}VxMlm<8xx&X
-zgXZTC$;-%H4lzP1X}`1Y-i>qEyXWk>UuvvOD0&uI>?58Y`r~Wy^oH0F;bnc>*~aZx
-zFWhO`1bcNpI3Au|u{tM1v}DQB6=`Ugu{^clv(~~9=$s2PR*jpV3f&p0q<QFEQ=W<k
-z?xg;{<0%|2L|;4vkYr0&E&*X#o=Vc=IzJhJD4N2*zRf?=i#S@7Fsz_X8?T_Q&ZjOf
-zTSk9MaQl_Te63(c(c=SaO##;`{4@DZb~H7onLN5NVYHS!x;bCFB8R$`MqQm$oRdRc
-zlS9tSFV5i=`!>5XyY$R9zS|PM+hZ%!n!=1?)dxHb^0x#9)TRYy@;8h;uO8WwF#H60
-z)Oq!&0`kaat5=?sx;Bd%msOk#pNirfeQ}PIniodRvpK=Es}#laXvNFe#kpn0tIL$(
-zFRjd%t<2wz%q~7Ty|Kc-qr$)0{&_#m|8kIjy)xi(8gf^kFuXBgc$xk4Ox>{3gkc);
-z$kMu@u;@G0$lK(R)phjxAgVlvye6zTPf_f9BY|maMLKxQXRXK^7PH65Y}32_mg4rB
-zuU0k^x%Y+WLbYiDD1gRM%XkFBaQHqYWbFKHl%OU08YMZA7F`!_Ax6)>_{v7SNpOGK
-z@AP8lpL2SzJ$5Bd^GcjL!kFTL@TBXP{rpum`qV{M${11NAu>HAjX-)De0nkcfgRbM
-z*f*7YOI>zS6mL@+`QE?x7f`HhRTR3AI_d#T=)*@R{JWi?wv4*n0qZ*5K_8hwcom*F
-zZfboy^pN^`wt2dT#f-M&Q0zUQ*2heCpFG0Y3OLAh^r=(^D-GsEQj+V(gu@xppCnOg
-zl2;!{_{jU_@QB^1&-0(?dNO9ex`W1fIivgHzS(a78uv+{ACLP|VeJ36ai8&j<Gz27
-z`wBn$9~Spv@(Ex6<KsS11vKvS`nR~RB%NYVkS`lXRfcVd3@dO~kb+J_(noaHd`UFq
-zg{yg+$%LdY!2qH0+jN-Y|8xA7_91>_wNONiVI+u}?kU1t4}>L<vuS&rNt`SW%PHL}
-zBSpawolp`KW6OCbOs9e%Od}apN9o73o351J>393**?x2G?f#ik0Rv-B2Bn133S&fJ
-zM<L8v%o??{ZohQbsb%D^S3D{r(94o%uA5xg^yPMlL|h<7N#;;=^w{tc_Iz3OO2Eme
-z4&tjB3G6*Y)QM-S4F^p{wdY!-Q`Cd9v-1`YSvWsq$%<5!!3A}ryYA11WlI%V@kP(l
-z`!!_F2#pKjcY+ITt|;8Hy(#9xmhCkYo%NC62Xix)FI|}{%K%6C4HJEK)=zUhe)5{b
-zp7T?w;_$!w&J;8+MCtp#zVd&4<^Nk>nZ_d!%AnxlNqNa~g<P`<WU2nPkw)+iNueZq
-zjU5+XDi)PabVs~?6*e)wl7qaugzjGRK58bE&N=Hn#drJov!!H)j528MzQaSc?v?rL
-zN-pxnDGe30FJu(?PrJW~6B`~MdAMFidAjGgElym0G5UO8<7J$fb!;dD(7Gnny@F?}
-zhca}J*u=T}2K~Ls{kiS%&PQzJwesa}H@RCgmNvi$R383zl~LM$JpdCajtn`srf=Oi
-zF|XvzB53T_961^%wq85v+&8ku-q^58MtT4Khj6ym{b1y-b5g#T03{4qcktSx9+>ED
-zMiuNR`tZi%abo_%*3D~W6yDyS-@x|v4H}Kk8hE@C8XNiNU_{P20wdCE!(YGzLm9`u
-zhK-k=7qr7(OMd+NA#4vlG;~_$`$MN`<hIbRP3|Y2?zshIksdiYOJ%a3>YcswI6QW>
-zE*3Cae%rU>AzS44P+;4HQn9lSy#z%+stfsZle=~a_X-d}XMXI0$S7wz_aEpxDx7Y9
-z(+iY<+O?PW!s!%0eq91Pef{Ux-}arqk233l6UU#*VcSr`83e@8z#K5)xY`()y~X;r
-z_6NS$_(HY;i1DYSr_+wU2hgAGIsUi($b+%HJHz_Rua&=#LkXD#7{FQ}im`n8QE0rF
-zP&XK6*M}Ut{)jDlbUOT~{ixgQ3^e$`v#@>`U?_OnVws&88dwqpXg{p-CUZP&cWGAx
-zh)4D2{AO4Z_@4b25H@?{`-6Q4%9Bxst=)GvPON`%Xe2CIef`>#IC0M7UoE*Xd*jQ6
-z_SqZnqD$`o3J9v;(Y69*TFRF*RVKR8E=n|XCrPJ=+i}l4#l+%$Ev;|(Z}(xvETqMs
-z#L<}iYuSm>*F-|r)T{78K`SM}2#uhU3X#$79`Tc^>NP}?g2&b?Kh+c%Ji{Z>a|k>d
-zl1A|1xqAg8&VVVcDonCcKE0jziIzQpKvOAAKEXFUN4I(W&F@40Y^JS_=W)PU$uH;8
-zr_;J?;x*TE3Rv!sate6v^PElBB2Of+v}}KP)^yh=wC3QYtaySplxE7I^rt^UKl+f=
-z7?N^ezi{^&I})1*4~dTVi*r{vN&2P`v0I!bQtoL?MA&xrDx&B1&$OWwV@{&g=}~x{
-zkTTGHg@-5@VZhD_g$<vwR|ZjH(>&q#fHM&`NIBrF=1)l3)VCePZ+P1iScy*`OIgU1
-zAEy_(YeR+cPH7c&4COq9DO?$mV$!$<dA+$nly|AgHpzfS^8k?`G}#)VROzPelQ+NZ
-zkg1Z5=7L>{>l!7xr<4<u`<ZhRr7YOa7RqtT<#17CN<@n~0%;UplDajpd1P<0fGtzd
-zr_$d_wZzCiDo$T=VvOE(I^}guyg}zpUYF?`df2a$9a=nKv$7;DH@Te+4QhzJF%@li
-z6ps|s=>&>N;pcYqOi?gtqb<|dC$uaiKU?TzYxWp+oN`TgiN~KAl@gJZJUg1~t*);h
-z^REs6$vO3LR}4Ip@KTPC$7$Hnf}mwr{;k1Jx|dG;*l0G)f+O0=F6mk3m%;1fhcbp+
-zIT@+N23{-u7N%eW)41PkK}y}@<yuyIRNo<e)>jv`xCSFsRIZ+k{hW4Ds^sl+SCa`M
-ze)XHjG3*?6#4rMjLf-g^ROVWY4ZKZ=rNm+bS3b#1kg7dtBa{YrH3E+*k`hNvA%0T8
-zi^~m;%auh35yYMa(&#i+rmvyW4Wm$``_F6)9I?d##=GCgd&j#!z`-e79N;YXhwN;E
-zbFYQv(NiND&=Hj`MYZGh#sV|H5A@P%aB!+tYnIlHGn$c7g^uwN5kFQIWpt4o+x-#o
-zO<4<mtn9?mMeC~TxgD~mPa4f0dcAH#J&ViP5F`+LB*?>kpUawr+zH5AEt?HmK=cmn
-ziNL^+&{sGZ6Z$&BV({##NgLQ9BY)bspx#IjvgnmjO}ex`Ff9584pv70q%#$Lr`Itu
-zgSeb)@q*)&n;7G=N&OeGJTcCk9H*&NCSz=T654-15*2}+cTYhhcJ!%xG&oqgN82b(
-z__WcC?1Q;K3EJmQMmcKeqKqlRz?TCYpfzz!(M-}pL%Nk03=%%7QG*OZ+#>sP;zfd3
-zjY^))cIvh8U9B}~KCQC4aHDw=08#!yuD=UGLqGMDjA$;DhX*{57wllJbgVV$i5Ooi
-z#c3=KP6=^<Q!^ak^g;(HIW!jG^u!BdpBKurEv~&7g`EbcN8)rJEW^Q&!Sf?6hJHZo
-zp+M|;jpm{o!0LlUE@wPhu;U%<ipc1dc=+|yv<+>Qk+Y2Eq85cNguJegnK)VMGbZ8t
-zYbbPpjfW;7oXiA4Y)g?myOM$Lq;SX@eEID|*5cryA@ay(kEy{3g4*(LUH2L5G3(QH
-zb08mM*3|E9&dHXPz@8e@s18}(YKL&-`)<dDV|5S?R<8bNd)f|z-*a|LhA~wAAK!Mx
-zRBxI)YfS9ijOZX1Se!Ski!+fIF3mBoDFTFZSj6?5suuLg5DT%X2A}KZ1S4*+L*8Fk
-zzAY8=Y0s7gzK$PyvVY(QV=O&2InY|ei+vuIZbg-AO4IAhi~Ps61pZnv^zC<ppGTCl
-z2nU?w`Q?1tUCs+4*EL5ic*;2=0`;PTjOissv**{jlinJ1dS~Bdt93UD2<(Y0)r|rX
-zzbD_@Cb4o}`$puWHf3DqZKt@())u$FhV9xW+WD3}k*2so31UxV7hr}aD|F7*wE9+5
-zfvU<U@0^d@oXoo+zG6BPY_0K}Z(h?^7<$fEbG}=Mq3>C?GuyAvc1>9DFoTbw-}BA)
-z)ne%Rp>q)#hQ4=8zZft$_9=UIt)8sLm)%$KVSvP0^UYrD;o7g}9$wJ*aClA4&Q9OH
-zwLZ^&d5C@y!)Zk3U2f&{4IIht`7qEdp66Kk_)j}c*tuL6+Z-Dmzk7WRzKQUY-Tg-5
-zyPLK9iyE~_I$xu^)X3s)+Y*E^SbBlclvIaVkDS!Vn^-h3{eGD?8Z#XsaiQBZO&HGd
-z<&jNg*ua>$ux<JczT|by?B}uuA+8ubp&7VhycRpaH<=F57P<gOcq?{*?=lx4BMSvv
-zbnZ&<H65~g9+&fXq99gLBG0CI_e#p?-4QXq?Xu4!>&=$=2Hi=ptIM}31$i#t61XD^
-zrz><{#t#Nvoeau+fWYO5iSR5*o=tGFSqLuHnniluG_}0SuS3?suQxZQX>?oaz)%n9
-zweXtE$T%Q~T?>0R|4hfgzpgnzrQ3b_amtV2`X%QkGp5pu4sq`EHTq%@B~`HI)xdL6
-z<t&=FVly+2a)FE-r~CT!QOY!3us&+gMHt1W{zmt30Iv4e9bk>yBfR&d?h%fA_PPVS
-z;P#vz`y2>j@$R)42lx0!@KK#uw0`^ob{|->J{boOub%{<1VzxUpT2-aIysJW!nd!Z
-zYQ3bGO*t`~a~$hvUO($=9&-F6&UX>CIUTY@9ygfM%Z_juo4*%+i5r{u%W$yr{c0Qx
-zW0l}wC2K1VhPju2X)0Q^MaQuA=W^P|;6&cVdWoOz%M=G#p?^t_HExt=Yx)6GhW6A1
-z&1;pZF9J{3DRm*g_vcRN8Y9?o9}p`0*(}nb)|$4tt(be2M7Cf~Gt7VdK5VO%{!?%;
-zEMV3?Q&B1GWKb}dGhK}Dq?h#$-^pJo4p6z}9kBZ+;INdp4A_kz9w_gjfrXqt;<vAc
-zj*bR)_ZiCSP44dtw6skS!)B>i+EBWR0iK8t_Bv=^n}(RVXX&tXjqfwgX7>Ds-bJia
-z1=0n+(L?(*SpDm!l*){jtmq&%SmQnJ7iSi2a>e4D!v{R}W8ineo;Y~!fCH>O;N^!Q
-zTn_fe!J7xX{j&2py%s_oP;m(!@|1E-EtucG&Ao(!USUlwQuPBM^Y=;}BcF_iJmO!9
-z5RjL?NUk&|D`_`op~inyjGU}FxVS^M;pay4*3(;bm#%_Q*&QT^jr%VlkJE%SFeQD_
-z&xCXw44EK{w&+JdM79#B)QJmP*k|zvaPECJ9tXo_PdQ*Jii5CZDOiPvLY#Zu9vlXy
-zM!!#SfW2EC;9nm8ID#_O0TyoaXT+Y_EYHpl01}PF)#&h^msyw^UEX8G!OlHBS=DW@
-zNpcs23Ko!{Gh{9&mkPlKQyyLs&?}iTvZtm#4-kF@8r}mMo+6_WABd!Rs}kSp1J6PD
-zPTEo(;FE2G7_kPOJUfZoYcU9Vc7;60{7L&jNqeCcBma?o=^Ogh<DTP-ts!&SxV04y
-z+JPI>`0)-fanTNhb8oC5_6*FO&&9)#j45Yu`mdaF76%KboQt+tT_N7-2do(CV8xF1
-zLpUpTbmCyx&K?}B+)4TxHwtAgI9OTc@wKVQYb$8l0MN7~2u~k??ofA|K#}sQeed@*
-zHuXtFVQMG7jqRx~aPUxSS9G&SJ|sIgZj6mhiC_n;n~yd6Qjnh~-AMhr@pe``4|2W%
-z10bTD$EIMa*n4|)_w|XOigh`OIq|h|S6GM?PfBB^|54zN#m8H`1s^G$h791QR`75x
-zRd@@Wd?-CN(k(hCmONPj@gHU1OckH~oZZ|SWi-;yD>s|y0y4eX$Z>S_sfG1k=Rrwj
-zmDp32b|xrkFu&69b$)bPNKu=Hx2fQmO0>YYQAk(y;aWN`AIhYCCH5pqvGD%F)+5qk
-z{d0obc4zR^5j3%<1{<loco-eg^o`7;^@)e{@saYI73cgW(qMjrwqWUw3VLD?CcNWM
-z%rEi7Jj01h94tAJg@cDrWG})6{lpR+>^zaPs9LG(kR@=zA%3zI&xDWMNv*@e(yAv8
-z@Y~;0)r<oaE+@%Z5L@aY$HZ3k@ppcmSy+5z8Fa+785`L8@o~SGjUJ=7>O$5I;7+h5
-z37(Ekkay{dZ0s;bcMUl7z6cx3&ZaIsdj~UBrAsg1;O(WRJ5u$>P3EG{K)%ilz?Gok
-z$WdGg8m~CO%P)>1oZ4}aj%<T;WFRO3TD?#f&XsRRp3YAcf{T00jsU-5j}^n;kUj<q
-z+RfdO3-KE<N*i;B-q?D`s8t9uX|E$>2AnFdVrJn~c|FDf{yxnCzFFx2|0r~Tw(Yaj
-z3@a!`JM61*8<5SO{I?JN5x3o)#~fhKP>Wxt?^`2Xk`^5l2b`Af1x~lo-|{fO-t|NF
-z5nfUL)~{D%{2pIFe=vW!3uNl{9M@~Zo#|53$R^x1de(i5ixq&is<RFze{||I<w;L>
-zu4{n}v(=Z<&wFDOyOiGQG#b;Ilal;#CM*~n5<7QFbe}@r-MFQnH$Cp1szhlDC;J@~
-z@zbl(M1ZaRa_6+kHQsaOF?}5pZN-ln)7mc0Sc`R(X%F?wo4NMVlr<UGvzyF@om+Kd
-zPK0oyKrlLH^wcz->X1!Y(qz^^IOlJzkt%gTiSlr1D=sHxmu6szQfXOJKMcHGcJ)W;
-zz?gb-$|8;K&}|ksO5!5OJmDp8&iTkD$(`3z)2i1wfrq{^v{#~UG^-K>cVF+6hf6wS
-zqW;{GLu`^Xlex$ROxGIzeW3>*fnaWx0WswyjH~ixH%C?xIh2Oa<Sef18-l>+^$whk
-z_l|qJhVusZvS&GUM+_&x<b=7_n*FerN**58Av0}kG8bF~(dC75UyxsI)%7Y@H<|xd
-zG<3+m<r~eaV1f7yNggh2l^si|H>)UMmRuq6Qk?YL<(*)iVep=nNkJ=fI`;&5^U?7^
-z0v|n~m!XH4VXX<)>jG5rE;bl(5|_iaSz3&EAz|+4$8k$NZ#fQD&RcujB>o%%;kzvE
-z;BSKjnFb$ubJEAQvWi*OngQ2fzd>AAmtIT!f}R>4Sj1v^)!C?CNi`5GQ7}EgT60*T
-zn?{yrI=_~lf!Fv9dZzC^0+aMTm95q}Jp<~bC*y_{iqcL#?{>(u&#P<}K1|@ZP3NSR
-zhgV0~BuQ3?8V0<D(|G*N;sztVl88pL7A+%CKyRIG7NLjLcXQZ=(ZP_Y#^tMx$?X?9
-zWMg>T!4wpA!495V^98-lvNotY!WQ2y>%QaBUDJB;A1LN7IOT&MS=_o~LBQ12z|_E(
-zC{vg5sLDH(Jq`uglW^LoVr|oHmjLdD&$j8@3*_ODj1YskS2oPvru!xFXp=dw|Md>p
-z@QTlSBED>i0$zJ{*GLsQrzCmu$D3`E6yRfsU`Mr+JUppYru2kx$_Y|j<K0Oe%>K_K
-zxPL|@sBC3H^=1vkOI^F=*{yNCmX@X9eIaq7K_q~S_U#8>-p5R!*TV`Noci$4ed*}f
-zdNYK{y1y(S+Vylnrq);9%!{%~w&prSJ8if_w9oIsMf(WTCYfe5A13yRwjuZ+6{xUW
-zNL3b!uQr)Ux8WS&1G%14CJADz_sE-Liy+YESZhqNt+KCcmVo{}z=O%#zkWGKN~~-$
-zCw;8ZF@TjQna($vDf!!UjMJf9j-O2uWi*!)aS_<C?>-&@ZF=MYw{RaYiWY$Y+$pk^
-z9cFY#9JtdeD>`B_YiFo+A-My&uFPIZN~3wlIS`l)^6+6DGRDIuvucdMXFyL)r$XoL
-z4f#N8)C2>yj&Ue=jg)^Sg__4IlUMGMXA9aV3dGzM10j<n3u50<<=Hkj8w~A*A?YL-
-zvW0S^5L;P<(X0h-R0hhkC8KQ?;~G5hx<Vm8;M`q|`7=*?-csplEDBEHw_d1tkexpo
-zLddlcWxs&{@H|+Je6^0zgK*a(Z!J+R=DkWmY*KfPs6@w@BG1lp@3pk{2Ud>(WQ5D%
-z+bjyxf_f<tY8CtddizoqX~*ZocSiLG4Tp*=yIn@^1!va-6nzSZU;;XXn5bE>=c>EX
-zq+j4pXaW2FBV1bi5L+Dk3V78WoOaoexO%g;Os(^cq;jJ&nSvdS`|MN{1#v&?{M1fG
-zForQUptO%&Vm7-7rcbrjRH&|pD+B3q2b0|pAgY48hE=w=^-J8;b=Dc2)JD?rZMtvf
-zKpG87t5+%I;b44BE{HW^^0<+<vPx|Uu05{FP6D5fz4GKFlMrN2F8yZzT0HJ9@g@h-
-zNv@rf1UpuVK;t`P%HM#)B7x7lKzaD|^=<;6!Qb`gx`MU~!E($};sxx}?5Z^B;I9|N
-z3%RcHF@jJVWX4u++|OUyNc2bI@q)%sWEq=<JFbiD<}@MXefA3WU+KbPrMra%@wL6`
-z8n%qy!KZc2ZVnNgf>2Pwgck-aY9)T~5$0B=+IV-&oOW3XkLzmXgUY0_9YJ#*-NvVd
-zSB~zLymacWaoMPwHd9`86L8-*ncoi8d>W&f%F>K}Kal(94?MwF==^%!?{mRcvU(-f
-zwbmNr7M(L>COHs>`9T#r28_bzgnctf0(e=_Wo8(kF`&-+=Q6T&wOUzXT7RD)e`qXn
-z-=JdzdqB-&fFQOi9a1Do1msHJvK!6GMHF(crKwEH<0kl~(mQ0~P(D$S1$X;{7X?2v
-zWD4eI>;iRXe#&MM?oKBnPuVO?(jLsu*=&;j38G|Ms?q)a2+WQU4(=PoHk#?~bjZSo
-zA`Z*rZWcPk>Iv)t)78f+owrY)u2xgYG2~-E5m(<Pe&4KoUauVet#WOJNqE)xd7dzE
-zrE$n|-iT$=Pd{&+o5fFwvX%$v#|Bhi@z+f9x7_kO)6b6{*Y)W*kje)s#l!%_6mANH
-zmmVd7!qxngh_E$;C-5f3@SIpmg?BXjsV~Dil<uoMxxp_(1>*Y?fsZ~=10)={A`MZC
-zXwCd#bp!_4^$j8j?P5S>g=4db>dl+`3-Z|AHEEFUX+dwHx=(<d&L)X8F4&=PLq;Gn
-zw`7vr^T$jaw0;1)9y779F7hhWVDTL47JW%1{(2(*Dq*17RCE{k_N^zEGi#tA_5{jx
-z$VaV^6Q|`t&Aba#{U_!1a1ocjf{t*jzx1u1<NM!1tjrX;+cXQwVV}t0L%9{_T&A^L
-z#P@dxv4AXTy_E_&fW9k~p7uSHk;5J{2szBIO2@Ti39{JNzX1#H&H;uV%c`WmW)gOa
-zRCqwRTQnP)AWdN50r>i;{3|^EvyVYlT0x-p&>dbPA6f28@oCB+a9#J?B*twY^yqr)
-z5HKJTkjWElh-xkckbBDpBO-_iI#Nr5yeaA0QAkh3YP!nC_GmPd;su!-MJ#Rtsn^2J
-z>8^=*-Y%21UNURufb@ZT_N4V%z&aE~fWpj&^510wn3*p?9@y&*uIv8eySxQ4VM$G}
-zU)KT_q>+EHX^+CmVFh3^?7{QY4aiAfHg0OOq`Q@Pbh!aJ?aMy3*~H??%u<c+qznp*
-z^nBQdcodkvgg~;5{c5XHp6m=B5$qPdmz@9y0FTA%iFgLVpjIB9(jgm*a0f@)EP4|J
-zFkYb4WG`#0+rNKfg4A=vINBjdT*kvFT#!h&2m;3dpV8qM@VF)YFc86b9>vbiX%Y%z
-z&(8<*AdS@HdCUU8js<)y<S+b6xgNnC%0eIuUlR5N@LeHWn+~QbUa#|3<92Y(t=3QQ
-zmBWTHgwgnxN^bEI9RtG|V#h%FEyag{5sdNC>}=W<*pem#w$$)pOZk44S@@Q=e{Cvp
-zY-x>Obr#>k+o1#}fj+25AG{k09MARzWjTe~p_yQZC?Au1C0kLnVOI!(SOW+j=O&>2
-z$2**<F_s%rEE8TdjU33pvq(wI^BdCYw4q=-jXPnU=dc_m38qE7uS~dzR3S1yynfiU
-zNC*QHtggrD=lCwtnDUlPv;tACv|f$WtA>Cg*<<;uiws|xX6~9cb9<(=+_VtEru}J=
-z^ed5cjW4AeE9$z;P)9RJuHq;MtIqjVFN8vdy^?nF2yr)3=rqs|cRZDI84sgr;nC#&
-z0w0=Vj@jg446No*ZHzJ85*}?|gatD>jLvAo5h<4ZE@Qle)>-W3$LF)jqZnO-*h|U=
-z&tn*+J1XGf4PHu~tsc#=b{_3IoU9(fkVa$ORkO(gMvu#}mxm{j*^Ie(ck^tufbn|J
-zF>B`-vXwqNy82l%xtATi7b1oDTS7r5)bx|Yz^sE`fx0Y$9x)xNy5Lb=<@BI-84-$+
-zeJ>$9W5Vtj@S4S3aw<cE4ZMsQc1K$MfDY;6QY1lM6{m(gMzMgvjjD|T2h|ROv2_~5
-zk;=3mhNYA2&Ck<gKo>XKn`S5O;BcEI1$431r-+lYaW<J>mSHGNr4?~<U(7=r!osOE
-z`XutB5}nfpC$4LIw1Y20Iqw#+B#M3T-r^HAPY_C7;RotIg3&4)1Njp~EfBt{mcbt4
-zwIH0z>2O}|^MyR_EAnXQ{6cY5Det-fz9pyLOtYzUPBeM=#S)uD580bNGOVs<SYyJ9
-zq++rkV^K6eSflgq3l0bQmB!1%c~0;sdaSG)1VJ9CX#(VdYKUZ^cm<V8KRluLJ}qi=
-zs8TLRla1?G%xP02qJEGCRxBqPV$R`yz!vpbvaRgK0iwLw3e)Z=%?2~j7m53n!mc4r
-zMw`dKgLNhL=08)5(~w}v(m8PTLOtk2ymYwuC=p`LVn~kQte8og@<6yiZBz}1$yWJ+
-z{Z9jC`~rkS<G#wzL1UxVYjm4teo}94Xy&$~uY(37y=9OYB3nS=gW+{;5=l_!9@70C
-zvHNOd6=^Uf)8ha<Um_Gtr}fmN>mhvoxU3RMl4nmP4-kkC6Fs<t?-)YbWv0WxhW=p7
-zRPrhaHV?ybYo;+kfR2CwWjbf4ogrRNj3cOLA~W&}jf+(C$q-W7weHeI;v+=qbP|@y
-zjiI&6hSi(`rt=_R1?tdxC6i7p=5cRrI0a`Kc>^WQ!27X!-7f`Kz>!TG3@d{d)WbRf
-z-8BXf@(J?rWicqD&7^@~UhL-KucgxOO(IISU*qTeW6B_ryqN`uhX{KvTK=x)pfzZi
-zz7EdM0_Wk#@V%LNakvFeZ&R$oEpVj|b4?sOd@iU(=rQnEyMF|a<@*L=OYK^aP~;+F
-ztvR>~L^20RA1^qifC{^-hrL<e4GWoo(a>B8Nh3)xonhS-a;C5iSyk6YfNWnH<U?}Z
-z^cv8Ji{KDe0OEfG;u7Vc<rg6VAwB{jyl65{db|`u1M6uA_h&tpegWRU9G)1)!MG1K
-z65a!$AXL8uHS0h)218!u+bX+Cz^y>nFn$|uuRAxZJ(;+@whj}vN%?z$iIVHU#O4L4
-z6)0E?R-ir>tbmMTG<$e59adm#E${}j0+L}4D{zO%9X#lR706vuj4Hmqa3(ETAP4ea
-z9s3I~@~yB9d{03Dyp|kkv#|245xrKlhuZ<nd9GdwVGNp25>e|`V=5-wEY><AyoY>D
-z03O>jj$d+H8%);IcsBCA|M_Kn#S$zA^BGFb@uydCEc^y=JiNy+bLlc5NKzb#{UJCA
-zatru&U5ICx$VZM0^J93)HXB}<p4Z5;jX-#NhN)$TqZdz}UK4#pRkIXJSr?TyL`><9
-z=qn>-8_^Xy&=p<-B^Zz+Lt2nP!b$#mc*+x;<cs#Hr#VP&8!mk!<y%pb+koWBa+Kty
-zOM&Fguv2)~1td@X2gxu0gXF^<Bp(Zg_a7u*GjuOX^2)-`Xvv=fXYeQ`BA{S7OJevz
-zDR2G)Ol&N@r^c`ogchwN&11I8_TT)0C{La$h8PQUA5to(uSi_idvGA<3;t+@s9*TB
-z`yZy01{h&FJxD=SAvT?GGdA6Dn64($3<hiZ{14Ne1cLNkaJoCf_RKgvZx}zwpmX9u
-zdP8AB2ur3Rkj~nR$F4`oTbTuzW34*F96y4GyWoxy!+ueKmfCL&l)oSxA_rFoY4Ahl
-z1(dB|NnDUHcD;EAq)>(xU@qE+JBYA0pbExak#HC{z<4z}-uYqN5MYFHJ%~-!COFmf
-zwC<WgkblmS(@UNJ`V|pt-y+sGJl5Jwp#RleR=v3tx>-Fn!<Z_YL;<8k&#nySdiq0|
-z0t`(wNZcZ@#COqH`YgoImg|EQZi6A$dUM>Rwax`z$^2DCvQ?`b$)^^qt?d^OD8)(;
-zsM-;F-7fkNYER9!8?b|-$PodJW(izEaH7hq#%N$oqj~m0XgcFgVf=5rW9oD)5C5I{
-zdIS&i7PEen9#fm<4hQ#C?GJh-VM4h`bOqc~<r9J+(~=A6*;7~!YLsZ9b>kdZ6f0Ra
-zy?|4O+nWLX<W<!m-A<5D&t_Np8mE*w_2`}QlukF6IjxO%`eRU`vYZ%RIFsi#Q`%3$
-z3YbwnaB9x6DgPa{t!M^4cO*gmOHnB^WdtqLIVa7Kp0b4aU7@l>bk?cS2ZH%0KD^H$
-zbJu@XeZ%CVZM?)2h&$4u$e9}fZ0}3N!UEsr@o7o{^-q86a;a!2q!1PTz-qK?gxiX|
-zcG*~W?ntf8QVpI@EQpQnshN*PvT(Hwie7qGa)4Ut8amnawa5Y5K7emTa8J*k+W(So
-zc!-Csw>MK?1mIz7cfRqVNm@4&>8@!DP=m4BEP{j=646#jMA7%238TS9R6tT=NzoC(
-zKdwkK$oRQLLE&V@ry?)Ne}ntArm~%EUWxxQfW4@Sde!;^=tKM{^r8+Hv)vuVe#K*N
-zrmY_VSC5M3v=&OSKqtm6anvyF{;$dVnCnO2?_#d1S#C`1%1wA2U?kz{^l%ifn<v8G
-zJiRj1t3&>wPRj$e`K+?2cF^RUcA01`6|XmSUQ>Izkv1le0v9}49<KP!5!?T|y1HE?
-zCC;SwM4SMfu=KwNVQCfUl8>b4qf2@hQbfZEFz*YgA~_vR?t-|fFL)YV5EyFu8JmT@
-z0`gKTxa-fTR@4YN7k~i=UkybP1kF-1&_d2!5C`oX_^;3Z_@0=h#^26-<~DaUtteP^
-zhl#%0>nF!w?G5@-9qp#Y$hcy3$}1zDz5J+-aijnF0-U=t4+6RPk)SEaLaH_5zzGQC
-z((V!ET3<LQT5%#kDZfar4T7)*oI9(xY&nFhVu4RsPff5|=j|)cZUoV4bw%H}y5<}I
-z;~SHxrnS6IheVyH9tgxG>c(0j3_v0TvN;H;klIvNTx9%~h{|-9OVQ9XRea>111V9Q
-z`n85ShUt4Mlo?x?t#Ez9k_~x|{nqf~-;_tGrZd#XfqkV15&QnyoEM^&pG{fuM-j!<
-zJXVXD)WgJU=3b3dTOh^f;40p}8<cqr<j>!X2A#7=UKFem+QgpqF|<tI+BAQPYu-py
-z|InMhl7U?78spC*etGp?;5~X@BZvnt8sJ|jr8}hlAm7%2dK078#4v(<vmS~3@ALfc
-z6VQPke8AK&GU<7ge_QjaRw%M`q%f5?R#~AAlIqqWn+CPL0dJc<O6%YruU^g3LQ-gW
-zMC@jarM(TH*)L7+Q4hz;EG#6N+p<>r$h4k{-MRZ!&i_r>&+CeY8XRbp6JCkVQ~wS?
-z?@IUGGpWrYMKpWtfw>iBYG=16V5E6Z6}1V&!ANU{SHgdkLJcgP89u5MyXBQF<#w!X
-zeI)vUir(JycR!eq)`gxMn5LY>gY70OV{B4dAZwnpk~ubOVIXaulWJ1j`Ftbg7K0zi
-zuU(O#r8e^)@E#KrEH@$0^K~P=WpAP~)`>m$8aqK1;PMvTOpbyS1vJMDnp5Xa(NXK-
-z{3kcB7Ro~?Bm6~Ot9dAJMbGSHNtQnYZ)JJ~QJ;piF1dyLwyXuNVLM@w5(`<+waE!j
-zMZ0ivY+v8<ia3a(Zh0!&O<lu%zOMQevD|(X>{fWWkUssR?wWBMfW2g3Z&DRkzs~BS
-zVYRFlJ`+8sR&X`ztWQCD?3dTGYI)jFmfGD_u7z}|p2Q9IfplpU`kHv^pQ4|sXIK-*
-z@1w2@tXyw+Yr03x5ByikOX4BOAqjS{tThGbwQBo<7rB;oET-SdU2CMBrY`DnZp%7W
-z=f5o&LXn3DwaT1{+zB)roA?s42-+Wz{c6_2#jA$Vdfmx2;GRh-U_%VxNQEMSSfP?@
-z;e}En?9s!<-U4+<VF1YBiDA?M0aDWcGdR9T{gc~@GeJ4;(a7DB7Jyk%OV=m)e<|*&
-z|8PUEF7&zH%D>#Ee-efn)_d<;e^*N%kW)!-%lfyNOC48Qlm^0|xB-|-bE)Ct24I7M
-z=NPz6b2;G{*kVX=3`}))ImLzhUT|VgJDix&6X>XAczNZ0f+sUmM9M!L$&9zx8g#&3
-zz)ckey@LX-@Dtmg#^2P~Tej&btoI5w<p;O7g4RDVx5D@FYWO5fqx?;M!R@u6`tl=4
-zPTU*KG$1M+_X&%T!frP_o5)Jxy~ktT!$@I|V<0<am}8(5aeD0-$Vo|hFRiZVfO?U%
-z2fV?sUWZTVHnjfjppu)*Zw_Mg8VK)AQgstVDsAY43iQGJUV<PN^qk8{7l4}|%!NDU
-zJHU#Jy8>uwPrwNqdx+ql0c{8Ubxq&32`om+O=x@Xpj4cfFa;-}Dj|qcXe!zV^N=kt
-zPf(X5qa9PMa(2N>ek;TF81SM%Mls37Ma_@{ciuugXH$abw?KTuziSG){a?O$8&>8x
-zudJ?igHV#+uO}jH2spmk5VKGOu{>)H5iMkoq?gja6HvYr5Rj3It3#o6LO?n3p>;|?
-zIfb?Q{!4{eTS8*HtPitQ<P_KP)Ai_$0@`2~DRi_J*K%BHH6pZ@&8rGiK!=L!vLp-)
-bDf<5|it7D@BIsBj)=^RYhDd^cnIZfi3a!hI
-
-literal 9432
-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
-Tsi0c=)$o;yMLh8TEbRGD)fTEi
-
+index 9f058e52..56c90f86 100644
+Binary files a/native/crates/darner-pc/shaders/screen_texel.dxil and b/native/crates/darner-pc/shaders/screen_texel.dxil differ
 diff --git a/native/crates/darner-pc/src/engine/aim_assist.rs b/native/crates/darner-pc/src/engine/aim_assist.rs
 new file mode 100644
 index 00000000..53ef5f81
@@ -14652,7 +14182,7 @@ index 854d971c..1f5ba448 100644
      fn what_is_said_of_many_objects_is_one_kind() {
          let said = |object, slot| kind(&format!("ID3D12Device::CreateView: Resource (0x{object:016X}:'window {object:#x}') in slot {slot} is no 2D texture"));
 diff --git a/native/crates/darner-pc/src/render/carry.rs b/native/crates/darner-pc/src/render/carry.rs
-index eaaea473..c9ad6a0a 100644
+index eaaea473..53a28978 100644
 --- a/native/crates/darner-pc/src/render/carry.rs
 +++ b/native/crates/darner-pc/src/render/carry.rs
 @@ -6,15 +6,21 @@
@@ -14788,7 +14318,7 @@ index eaaea473..c9ad6a0a 100644
  }
  
  /// What the queue was given.
-@@ -108,15 +177,29 @@ pub(super) struct Carrier {
+@@ -108,15 +177,30 @@ pub(super) struct Carrier {
      fence: ID3D12Fence,
      books: Mutex<Books>,
      some: Condvar,
@@ -14807,6 +14337,7 @@ index eaaea473..c9ad6a0a 100644
 +    rows: AtomicU64,
 +    row_bytes: AtomicU64,
      pieces: AtomicU64,
++    commands: AtomicU64,
      bytes: AtomicU64,
      over: AtomicU64,
      waits: AtomicU64,
@@ -14818,7 +14349,7 @@ index eaaea473..c9ad6a0a 100644
  }
  
  impl Carrier {
-@@ -133,16 +216,34 @@ impl Carrier {
+@@ -133,16 +217,35 @@ impl Carrier {
              fence,
              books: Mutex::default(),
              some: Condvar::new(),
@@ -14831,6 +14362,7 @@ index eaaea473..c9ad6a0a 100644
 +            rows: AtomicU64::new(0),
 +            row_bytes: AtomicU64::new(0),
              pieces: AtomicU64::new(0),
++            commands: AtomicU64::new(0),
              bytes: AtomicU64::new(0),
              over: AtomicU64::new(0),
              waits: AtomicU64::new(0),
@@ -14853,7 +14385,7 @@ index eaaea473..c9ad6a0a 100644
      fn books(&self) -> MutexGuard<'_, Books> {
          self.books.lock().unwrap_or_else(|e| e.into_inner())
      }
-@@ -160,20 +261,22 @@ impl Carrier {
+@@ -160,20 +263,36 @@ impl Carrier {
          let (mut done, mut full) = (0, false);
          while done < len {
              let (cpu, n, writers, wake) = {
@@ -14880,13 +14412,29 @@ index eaaea473..c9ad6a0a 100644
 +                }
 +                let chunk = batch.chunks.len() - 1;
                  let behind = batch.lies_over(address + done, n);
-                 self.over.fetch_add(behind.into(), Relaxed);
-                 batch.pieces.push(Piece { to: to.clone(), at: at + done, chunk, from, len: n, behind });
+-                self.over.fetch_add(behind.into(), Relaxed);
+-                batch.pieces.push(Piece { to: to.clone(), at: at + done, chunk, from, len: n, behind });
 -                batch.used = (from + n).next_multiple_of(16);
++                // The batch waits for every writer. Only join adjacent bytes on both
++                // sides, in the same resources, without crossing an ordering point.
++                if !behind
++                    && let Some(last) = batch.pieces.last_mut()
++                    && last.chunk == chunk
++                    && last.from + last.len == from
++                    && last.at + last.len == at + done
++                    && &last.to == to
++                {
++                    last.len += n;
++                } else {
++                    if behind {
++                        self.over.fetch_add(1, Relaxed);
++                    }
++                    batch.pieces.push(Piece { to: to.clone(), at: at + done, chunk, from, len: n, behind });
++                }
                  batch.bytes += n;
                  full |= batch.bytes >= FULL;
                  // (Under the lock: who takes the batch waits until these bytes are there.)
-@@ -183,10 +286,10 @@ impl Carrier {
+@@ -183,10 +302,10 @@ impl Carrier {
              if wake {
                  self.some.notify_one();
              }
@@ -14900,7 +14448,7 @@ index eaaea473..c9ad6a0a 100644
                  std::arch::x86_64::_mm_sfence();
              }
              writers.fetch_sub(1, Release);
-@@ -197,6 +300,28 @@ impl Carrier {
+@@ -197,6 +316,28 @@ impl Carrier {
          Ok(full)
      }
  
@@ -14929,15 +14477,19 @@ index eaaea473..c9ad6a0a 100644
      fn chunk(&self) -> Result<Chunk, String> {
          let desc = D3D12_RESOURCE_DESC {
              Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
-@@ -220,6 +345,7 @@ impl Carrier {
-             buffer.Map(0, None, Some(&mut cpu)).map_err(err("its mapping"))?;
+@@ -217,9 +358,10 @@ impl Carrier {
+                 .CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, None, &mut buffer)
+                 .map_err(err("memory for what the processor writes"))?;
+             let buffer = buffer.ok_or("no memory for what the processor writes")?;
+-            buffer.Map(0, None, Some(&mut cpu)).map_err(err("its mapping"))?;
++            buffer.Map(0, Some(&D3D12_RANGE::default()), Some(&mut cpu)).map_err(err("its mapping"))?;
              buffer
          };
 +        self.made.fetch_add(1, Relaxed);
          Ok(Chunk { buffer, cpu: cpu as usize })
      }
  
-@@ -234,71 +360,114 @@ impl Carrier {
+@@ -234,71 +376,115 @@ impl Carrier {
          }
      }
  
@@ -15063,6 +14615,7 @@ index eaaea473..c9ad6a0a 100644
 +        // (A call for each: Direct3D has all of one be done and seen before the next, but orders nothing within one.)
 +        // SAFETY: closed lists, and the queue is ours.
 +        ready.chunks(1).for_each(|one| unsafe { self.queue.ExecuteCommandLists(one) });
++        self.commands.fetch_add(batch.pieces.len() as u64, Relaxed);
 +        self.lists.fetch_add(ready.len() as u64, Relaxed);
          self.signal(&mut u)?;
 +        self.rows.fetch_add(rows.len() as u64, Relaxed);
@@ -15074,7 +14627,7 @@ index eaaea473..c9ad6a0a 100644
          Ok(())
      }
  
-@@ -342,6 +511,8 @@ impl Carrier {
+@@ -342,6 +528,8 @@ impl Carrier {
      /// Sends what was written, a moment after the first of it, until the process ends.
      pub(super) fn work(&self, mapped: impl Fn(&ID3D12CommandQueue) -> Result<(), String>) {
          loop {
@@ -15083,13 +14636,13 @@ index eaaea473..c9ad6a0a 100644
              let mut b = self.books();
              while b.batch.pieces.is_empty() {
                  b.asleep = true;
-@@ -361,17 +532,80 @@ impl Carrier {
+@@ -361,17 +549,81 @@ impl Carrier {
      pub(super) fn line(&self) -> String {
          let n = |v: &AtomicU64| v.load(Relaxed);
          format!(
 -            "copies in place of Resizable BAR: {} with {} MiB in {} lists, {} over another; a queue waited for them {} times, a writer for the card {} times",
 +            "copies in place of Resizable BAR: {} with {} MiB in {} lists, {} over another, and {} with {} MiB of the frames' data; a queue waited for them {} times, a writer for the card {} times; {} pieces \
-+             of memory made, {} waits for one, the longest {} us",
++             of memory made, {} waits for one, the longest {} us; {} buffer copy commands",
              n(&self.pieces),
              n(&self.bytes) >> 20,
 -            n(&self.told),
@@ -15102,7 +14655,8 @@ index eaaea473..c9ad6a0a 100644
 +            n(&self.held_up),
 +            n(&self.made),
 +            n(&self.late),
-+            n(&self.longest)
++            n(&self.longest),
++            n(&self.commands)
          )
      }
  }
@@ -15167,7 +14721,48 @@ index eaaea473..c9ad6a0a 100644
  /// What the list copies from now on lies over what it copied before.
  fn one_after_the_other(list: &ID3D12GraphicsCommandList7) {
      let all = [D3D12_GLOBAL_BARRIER {
-@@ -410,4 +644,58 @@ mod tests {
+@@ -393,6 +645,40 @@ fn one_after_the_other(list: &ID3D12GraphicsCommandList7) {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn only_contiguous_copies_share_a_command_and_overwrites_stay_ordered() {
++        use super::super::testgpu::{Gpu, committed};
++        let Some(gpu) = Gpu::get() else { return };
++        let carrier = Carrier::new(&gpu.device).unwrap();
++        let [to, other] = [(); 2].map(|_| committed(&gpu.device, D3D12_HEAP_TYPE_DEFAULT, 4096, D3D12_RESOURCE_FLAG_NONE));
++        let put = |target, at, value: u8, n| {
++            let data = [value; 16];
++            // SAFETY: n <= 16, and both buffers outlive the queue's copies.
++            unsafe { carrier.put(target, at, at, data.as_ptr(), n).unwrap() };
++        };
++        for i in 0..128 {
++            put(&to, i * 16, i as u8, 16);
++        }
++        assert_eq!(carrier.books().batch.pieces.len(), 1);
++        put(&to, 32, 201, 16);
++        put(&to, 48, 202, 16);
++        put(&other, 64, 203, 16);
++        put(&other, 96, 204, 7);
++        put(&other, 103, 205, 16);
++        {
++            let b = carrier.books();
++            let runs: Vec<_> = b.batch.pieces.iter().map(|p| (p.at, p.len, p.behind)).collect();
++            assert_eq!(runs, [(0, 2048, false), (32, 32, true), (64, 16, false), (96, 7, false), (103, 16, false)]);
++        }
++        carrier.before(&gpu.queue, |_| Ok(())).unwrap();
++        let mut expected: Vec<_> = (0..128u8).flat_map(|i| [i; 16]).collect();
++        expected[32..48].fill(201);
++        expected[48..64].fill(202);
++        assert_eq!(gpu.read_buffer(&to, 0, 2048), expected);
++        assert_eq!(gpu.read_buffer(&other, 96, 23), [[204; 7].as_slice(), &[205; 16]].concat());
++        assert!(gpu.complaints().is_empty());
++    }
++
+     #[test]
+     fn what_lies_over_another_is_seen() {
+         let mut b = Batch::default();
+@@ -410,4 +696,58 @@ mod tests {
              assert!(b.lies_over(at, 1) && !b.lies_over(5000, 1));
          }
      }
@@ -15517,8 +15112,58 @@ index d9901f3a..298768eb 100644
      /// The bytes of each.
      pub(in crate::render) const FRAME_HEAPS_BYTES: usize = 0x77A_E260;
      /// Where they begin, one address each.
+diff --git a/native/crates/darner-pc/src/render/estimate.rs b/native/crates/darner-pc/src/render/estimate.rs
+index 22695d96..7fc9d9cf 100644
+--- a/native/crates/darner-pc/src/render/estimate.rs
++++ b/native/crates/darner-pc/src/render/estimate.rs
+@@ -201,7 +201,7 @@ const CODE: [&[u8]; 15] = [
+     include_bytes!("../../shaders/estimate_bound_light.dxil"),
+     include_bytes!("../../shaders/estimate_neutral.dxil"),
+     include_bytes!("../../shaders/estimate_nothing.dxil"),
+-    include_bytes!("../../shaders/estimate_measured.dxil"),
++    include_bytes!(concat!(env!("OUT_DIR"), "/estimate_measured.dxil")),
+     include_bytes!("../../shaders/estimate_view.dxil"),
+     include_bytes!("../../shaders/estimate_remember.dxil"),
+     include_bytes!("../../shaders/estimate_surround.dxil"),
+diff --git a/native/crates/darner-pc/src/render/estimate_tests.rs b/native/crates/darner-pc/src/render/estimate_tests.rs
+index bd4b8308..5a3ca44c 100644
+--- a/native/crates/darner-pc/src/render/estimate_tests.rs
++++ b/native/crates/darner-pc/src/render/estimate_tests.rs
+@@ -130,8 +130,9 @@ impl Room {
+         for (slot, record) in [(2, 41), (4, 43), (6, 45), (8, 47), (10, 60)] {
+             d.bind(1, slot, d.record(record));
+         }
+-        d.write(CAMERA, &camera_words());
+-        d.constants(4, CAMERA, 480);
++        // The CPU reads the camera as well, including on cards without ReBAR.
++        d.arena_words(0x400, &camera_words());
++        d.constants(4, ARENA + 0x400, 480);
+         d.set(Pipe::Compute.values().3, RESULTS);
+         // All of the picture at one depth: 0.02 of it, five metres away.
+         let tracker = d.m.take(0x200);
+@@ -240,7 +241,6 @@ fn mirrored(room: &mut Room, colour: u32) -> Vec<u32> {
+ }
+ 
+ /// The engine's constants of a camera at the world's middle that looks along -z.
+-const CAMERA: u64 = HIGH + 0x400;
+ fn camera_words() -> [u32; 120] {
+     let mut words = [0f32; 120];
+     for at in [0, 32] {
+@@ -300,8 +300,12 @@ fn what_rays_would_find_is_estimated() {
+         let v = v & 0xffff;
+         (1.0 + (v & 1023) as f32 / 1024.0) * ((v >> 10) as f32 - 15.0).exp2()
+     };
++    // One positive infinity, a NaN, a finite blue above the floor and an unrelated half.
++    room.d.write(RESULTS + 0x8000, &[0x7e00_7c00, 0x1234_5400]);
+     room.run(4, 2);
+     let measured = room.d.memory(RESULTS + 0x8000, 14 * 3);
++    assert_eq!(measured[0], measured[14], "damaged red/green take the local light floor");
++    assert_eq!(measured[1], 0x1234_5400, "valid blue and the next coefficient survive");
+     let want = 2.0 * 0.8 * 3.0 * 3.544_907_7;
+     for at in [0, 14] {
+         assert!((half(measured[at]) / want - 1.0).abs() < 0.01 && (half(measured[at] >> 16) / want - 0.5).abs() < 0.01, "{:x?}", &measured[at..at + 2]);
 diff --git a/native/crates/darner-pc/src/render/files_card.rs b/native/crates/darner-pc/src/render/files_card.rs
-index 569c9884..96aed099 100644
+index 569c9884..7beb2276 100644
 --- a/native/crates/darner-pc/src/render/files_card.rs
 +++ b/native/crates/darner-pc/src/render/files_card.rs
 @@ -57,7 +57,7 @@ const CHUNKS: usize = 16;
@@ -15530,7 +15175,34 @@ index 569c9884..96aed099 100644
  /// Why a snapshot could not be made room for: the limit is reached, not the card or the PC.
  pub(super) const SNAPSHOT_FULL: &str = "snapshot budget exhausted";
  /// Bytes of rows the card gets in one go, and textures.
-@@ -792,6 +792,8 @@ pub(super) struct Card {
+@@ -697,6 +697,17 @@ pub(super) struct Job {
+     pub(super) since: Instant,
+ }
+ 
++/// Budget for non-urgent uploads on small cards under pressure. One worker owns it.
++/// A stopped engine (including a load waiting on this queue) must still make progress.
++#[derive(Default)]
++struct Pace {
++    frame: u64,
++    began: Option<Instant>,
++    jobs: usize,
++    bytes: u64,
++    deferred: bool,
++}
++
+ /// Textures that are to be filled: those somebody stands still for ([`Card::first`]), and the rest, behind them.
+ #[derive(Default)]
+ struct Jobs {
+@@ -764,6 +775,8 @@ pub(super) struct Card {
+     broken_blocks: bool,
+     /// Bytes of a heap of either kind.
+     size: [u64; 2],
++    /// Only when the player has not chosen a fixed heap size.
++    adaptive: bool,
+     heaps: Mutex<[Vec<Option<Heap>>; 2]>,
+     /// Somebody makes a heap of this kind, without holding `heaps`: who finds no room either waits for that one. (Written while `heaps` is held.)
+     making: [AtomicBool; 2],
+@@ -792,6 +805,8 @@ pub(super) struct Card {
      snapshots: Arc<SnapshotPool>,
      jobs: Mutex<Jobs>,
      captures: Mutex<VecDeque<Capture>>,
@@ -15539,7 +15211,18 @@ index 569c9884..96aed099 100644
      /// How many stand still for a texture just now.
      waited: AtomicU32,
      /// Set when there is something to do; set when the card has come so far.
-@@ -873,6 +875,7 @@ impl Card {
+@@ -855,6 +870,10 @@ impl Card {
+                 sent: Mutex::new(0),
+                 broken_blocks: asked.is_ok() && o.UnalignedBlockTexturesSupported.as_bool(),
+                 size,
++                adaptive: size == HEAP
++                    && super::card::get().is_some_and(|c| c.memory > 0 && c.memory <= 6 << 30)
++                    && !crate::panels::on_wine()
++                    && std::env::var("DARNER_PC_RENDER_TEXTURE_HEAP").map_or(true, |v| v.trim().is_empty()),
+                 heaps: Mutex::default(),
+                 making: Default::default(),
+                 heap_made: Condvar::new(),
+@@ -873,6 +892,7 @@ impl Card {
                  snapshots: Arc::new(SnapshotPool::default()),
                  jobs: Mutex::default(),
                  captures: Mutex::default(),
@@ -15547,7 +15230,23 @@ index 569c9884..96aed099 100644
              waited: AtomicU32::new(0),
                  woken: [Event::new()?, Event::new()?],
                  adapter,
-@@ -1458,7 +1461,10 @@ impl Card {
+@@ -905,10 +925,13 @@ impl Card {
+     /// with others.
+     fn take(&self, kind: usize, bytes: u64, of: &Weak<Tex>, moves: Option<Moves>) -> Result<Option<(ID3D12Heap, Place)>, String> {
+         let bytes = bytes.max(1).next_multiple_of(STEP[kind]);
+-        let size = self.size[kind].max(bytes);
++        // Reuse existing stretches first. Under pressure make only the next
++        // shared heap smaller, so residency need not find a contiguous 32 MiB.
++        let usual = if self.adaptive && kind == 1 && self.short.load(Relaxed) { 8 << 20 } else { self.size[kind] };
++        let size = usual.max(bytes);
+         let since = if let Some(Moves::Away(since)) = moves { since } else { None };
+         // (One of a texture's own size has no room for others.)
+-        let shared = size == self.size[kind];
++        let shared = size == usual;
+         let mut heaps = lock(&self.heaps);
+         let full = loop {
+             // (What is free on the card costs nothing more. What is beside it is for when no more is to be had there.)
+@@ -1458,7 +1481,10 @@ impl Card {
              }
              gone
          };
@@ -15559,14 +15258,39 @@ index 569c9884..96aed099 100644
      }
  
      /// Every snapshot chunk there is: its number, its bytes, and those dealt out of it.
-@@ -1616,8 +1622,18 @@ impl Card {
+@@ -1611,15 +1637,48 @@ impl Card {
+     }
+ 
+     /// Jobs for one list. (Those somebody stands still for have one of their own: it is short.)
+-    fn next(&self) -> Vec<Job> {
++    fn next(&self, pace: &mut Pace, frame: Option<u64>) -> Vec<Job> {
+         let mut jobs = lock(&self.jobs);
          let Jobs { first, rest } = &mut *jobs;
++        let frame = frame.filter(|_| first.is_empty());
          let jobs = if first.is_empty() { rest } else { first };
++        pace.deferred = false;
++        if jobs.is_empty() {
++            return Vec::new();
++        }
++        if let Some(number) = frame
++            && (number != pace.frame || pace.began.is_none_or(|t| t.elapsed() >= Duration::from_millis(40)))
++        {
++            *pace = Pace { frame: number, began: Some(Instant::now()), ..Pace::default() };
++        }
          let (mut n, mut bytes) = (0, 0);
 +        let mut filled = std::collections::HashSet::new();
          while n < jobs.len().min(MANY) && bytes < AT_ONCE {
 -            bytes += jobs[n].uploads.iter().map(|u| u.bytes).sum::<u64>();
 +            let job = &jobs[n];
++            // Keep one texture together even when it needs a list of its own.
++            let size = job.uploads.iter().map(|u| u.bytes).sum::<u64>();
++            if frame.is_some() && (pace.jobs + n >= 96 || (pace.jobs + n != 0 && pace.bytes + bytes + size > (8 << 20))) {
++                pace.deferred = true;
++                break;
++            }
++            if n != 0 && size > AT_ONCE - bytes {
++                break;
++            }
 +            if !self.barriers {
 +                if job.kept.as_ref().is_some_and(|(old, _)| filled.contains(&Arc::as_ptr(old))) {
 +                    break;
@@ -15575,11 +15299,17 @@ index 569c9884..96aed099 100644
 +                    filled.insert(Arc::as_ptr(&job.into));
 +                }
 +            }
-+            bytes += job.uploads.iter().map(|u| u.bytes).sum::<u64>();
++            bytes += size;
              n += 1;
          }
++        if frame.is_some() {
++            pace.jobs += n;
++            pace.bytes += bytes;
++        }
          jobs.drain(..n).collect()
-@@ -1836,18 +1852,20 @@ fn fill(card: &Card, list: &ID3D12GraphicsCommandList7, jobs: &[Job], held: &mut
+     }
+ 
+@@ -1836,18 +1895,20 @@ fn fill(card: &Card, list: &ID3D12GraphicsCommandList7, jobs: &[Job], held: &mut
          // SAFETY: the list names textures and buffers the jobs and `held` hold, which are kept until it has run.
          unsafe {
              if let Some((old, parts)) = older {
@@ -15612,7 +15342,7 @@ index 569c9884..96aed099 100644
                  for &(from, to) in parts {
                      list.CopyTextureRegion(&of_part(&into.resource, to), 0, 0, 0, &of_part(&old.resource, from), None);
                  }
-@@ -1872,17 +1890,19 @@ fn fill_captures(card: &Card, list: &ID3D12GraphicsCommandList7, captures: &[(Ca
+@@ -1872,17 +1933,19 @@ fn fill_captures(card: &Card, list: &ID3D12GraphicsCommandList7, captures: &[(Ca
      for (cap, made) in captures {
          // SAFETY: the list names the texture and its snapshot buffer, both held until the list has run.
          unsafe {
@@ -15643,7 +15373,27 @@ index 569c9884..96aed099 100644
              let mut parts = 0u64;
              for p in &cap.snap.pieces {
                  let Some(part) = cap.tex.part(p.level, p.slice) else { continue };
-@@ -2195,9 +2215,15 @@ impl Worker {
+@@ -1902,6 +1965,7 @@ pub(super) struct Worker {
+     flights: VecDeque<Flight>,
+     idle: Vec<Recorded>,
+     tidied: Option<Instant>,
++    pace: Pace,
+ }
+ 
+ impl Worker {
+@@ -1960,7 +2024,10 @@ impl Worker {
+                 }
+                 continue;
+             }
+-            let jobs = card.next();
++            let limited = card.short.load(Relaxed)
++                && super::frames::world_drawn()
++                && super::card::get().is_some_and(|c| c.memory != 0 && c.memory <= (6 << 30));
++            let jobs = card.next(&mut self.pace, limited.then(super::frames::now));
+             if jobs.is_empty() {
+                 break;
+             }
+@@ -2195,9 +2262,15 @@ impl Worker {
                  Vec::new()
              }
          };
@@ -15662,6 +15412,106 @@ index 569c9884..96aed099 100644
      }
  
      /// Sleeps until there is something to do.
+@@ -2206,8 +2279,10 @@ impl Worker {
+             // SAFETY: our fence and event.
+             let _ = unsafe { card.fence.SetEventOnCompletion(f.value, card.woken[1].0) };
+         }
++        // A new frame need not bring a new job to wake us.
++        let nap = if self.pace.deferred { Duration::from_millis(2) } else { NAP };
+         // SAFETY: our events.
+-        unsafe { WaitForMultipleObjects(&[card.woken[0].0, card.woken[1].0], false, NAP.as_millis() as u32) };
++        unsafe { WaitForMultipleObjects(&[card.woken[0].0, card.woken[1].0], false, nap.as_millis() as u32) };
+     }
+ }
+ 
+@@ -2404,6 +2479,63 @@ mod tests {
+         println!("{:?}", card.budget());
+     }
+ 
++    #[test]
++    fn pressure_spreads_background_jobs_without_holding_up_a_waiter() {
++        let Some(gpu) = Gpu::get() else { return };
++        let card = Card::new(&gpu.device).expect("a card");
++        let key = described(3, 60, 36, 1, 1, 28);
++        let layout = tiles::layout(&key).expect("a layout");
++        let (tiled, _) = painted(&layout, 9);
++        let read = Read { bytes: &tiled, offset: 0, image: &layout, shift: 0 };
++        let send = |id, bytes| {
++            let into = Tex::new(&card, &key, &layout, 0);
++            let mut upload = card.lay(&into, &read, &[(0, 0)]).expect("room").0;
++            upload.bytes = bytes;
++            card.send(Job { handle: id, into, uploads: vec![upload], kept: None, since: Instant::now() });
++        };
++        let mut pace = Pace::default();
++        for i in 0..151 {
++            send(i, 4096);
++        }
++        assert_eq!(card.next(&mut pace, Some(1)).len(), 96);
++        assert!(card.next(&mut pace, Some(1)).is_empty() && pace.deferred);
++        send(151, 4096);
++        assert!(card.first(|h| h == 151));
++        assert_eq!(card.next(&mut pace, Some(1))[0].handle, 151);
++        assert!(card.next(&mut pace, Some(1)).is_empty());
++        assert_eq!(card.next(&mut pace, Some(2)).len(), 55);
++        send(152, 8 << 20);
++        assert!(card.next(&mut pace, Some(2)).is_empty());
++        assert_eq!(card.next(&mut pace, Some(3))[0].handle, 152);
++        send(153, 4096);
++        assert!(card.next(&mut pace, Some(3)).is_empty());
++        pace.began = Some(Instant::now() - Duration::from_secs(1));
++        assert_eq!(card.next(&mut pace, Some(3))[0].handle, 153, "a stopped frame cannot block uploads");
++    }
++
++    #[test]
++    fn a_list_stops_before_the_job_that_would_overfill_it() {
++        let Some(gpu) = Gpu::get() else { return };
++        let card = Card::new(&gpu.device).expect("a card");
++        let key = described(3, 60, 36, 1, 1, 28);
++        let layout = tiles::layout(&key).expect("a layout");
++        let (tiled, _) = painted(&layout, 9);
++        let read = Read { bytes: &tiled, offset: 0, image: &layout, shift: 0 };
++        // Only the scheduler sees these sizes. No copy using the stand-in sizes is submitted.
++        for (handle, bytes) in [AT_ONCE - 1, 2, AT_ONCE - 2, AT_ONCE + 1, 1].into_iter().enumerate() {
++            let into = Tex::new(&card, &key, &layout, 0);
++            let mut upload = card.lay(&into, &read, &[(0, 0)]).expect("room").0;
++            upload.bytes = bytes;
++            card.send(Job { handle: handle as u64, into, uploads: vec![upload], kept: None, since: Instant::now() });
++        }
++        let next = || card.next(&mut Pace::default(), None).into_iter().map(|j| j.handle).collect::<Vec<_>>();
++        assert_eq!(next(), [0]);
++        assert_eq!(next(), [1, 2]);
++        assert_eq!(next(), [3], "an indivisible job must still make progress");
++        assert_eq!(next(), [4]);
++        assert!(next().is_empty());
++    }
++
+     /// While the card is behind, what comes waits for the next list and goes in it together; the order stays, and nothing is lost.
+     #[test]
+     fn a_card_that_is_behind_gets_few_lists_with_much_in_them() {
+@@ -2646,6 +2778,23 @@ mod tests {
+         assert_eq!([None, Some("0"), Some(" 1 "), Some("")].map(|s| keeps(s, false)), [false, false, true, false]);
+     }
+ 
++    #[test]
++    fn pressure_reserves_less_space_without_splitting_a_large_texture() {
++        let Some(gpu) = Gpu::get() else { return };
++        let mut card = Card::with_heaps(&gpu.device, HEAP).unwrap();
++        Arc::get_mut(&mut card).unwrap().adaptive = true;
++        let allocate = |mib| {
++            let (_, place) = card.take(1, mib << 20, &Weak::new(), None).unwrap().unwrap();
++            lock(&card.heaps)[1][place.heap].as_ref().unwrap().bytes >> 20
++        };
++        assert_eq!(allocate(32u64), 32);
++        card.short.store(true, Relaxed);
++        assert_eq!(allocate(8u64), 8);
++        assert_eq!(allocate(12u64), 12);
++        card.short.store(false, Relaxed);
++        assert_eq!(allocate(8u64), 32);
++    }
++
+     #[test]
+     fn the_larger_heaps_are_as_large_as_somebody_says() {
+         assert_eq!([None, Some(""), Some("32"), Some("7"), Some("0"), Some(" 8 "), Some("16")].map(said), [32, 32, 32, 32, 32, 8, 16].map(|mib| mib << 20));
 diff --git a/native/crates/darner-pc/src/render/frames.rs b/native/crates/darner-pc/src/render/frames.rs
 index b2b15f36..347dba73 100644
 --- a/native/crates/darner-pc/src/render/frames.rs
@@ -16170,7 +16020,7 @@ index 00000000..c27cf797
 +    }
 +}
 diff --git a/native/crates/darner-pc/src/render/layouts.rs b/native/crates/darner-pc/src/render/layouts.rs
-index 4ea01a9c..3ea35bd9 100644
+index 4ea01a9c..21a49c4f 100644
 --- a/native/crates/darner-pc/src/render/layouts.rs
 +++ b/native/crates/darner-pc/src/render/layouts.rs
 @@ -420,13 +420,15 @@ impl Tracker {
@@ -16214,7 +16064,19 @@ index 4ea01a9c..3ea35bd9 100644
          }
          if self.bound.iter().any(|b| b.tex.id == tex.id) {
              self.settled = false;
-@@ -496,7 +498,7 @@ impl Tracker {
+@@ -487,16 +489,17 @@ impl Tracker {
+         }
+         if !same {
+             // What is no target any more goes back; what stays one keeps its layout.
+-            let before = std::mem::take(&mut self.bound);
++            let mut before = std::mem::take(&mut self.bound);
+             for b in before.iter().filter(|b| !targets.iter().any(|t| t.tex.id == b.tex.id && t.range == b.range)) {
+                 self.back(b);
+             }
+-            self.bound = targets.to_vec();
++            targets.clone_into(&mut before);
++            self.bound = before;
+         }
          for b in targets {
              self.entry(&b.tex);
              let state = self.states.get_mut(&b.tex.id).expect("just there");
@@ -16223,7 +16085,7 @@ index 4ea01a9c..3ea35bd9 100644
          }
          self.settled = true;
      }
-@@ -512,8 +514,7 @@ impl Tracker {
+@@ -512,8 +515,7 @@ impl Tracker {
  
      fn back(&mut self, b: &Bound) {
          if let Some(state) = self.states.get_mut(&b.tex.id) {
@@ -16233,7 +16095,7 @@ index 4ea01a9c..3ea35bd9 100644
          }
      }
  
-@@ -521,7 +522,7 @@ impl Tracker {
+@@ -521,7 +523,7 @@ impl Tracker {
      pub(crate) fn visit(&mut self, tex: &Arc<Tex>, range: Range) {
          tex.touch();
          if let Some(state) = self.states.get_mut(&tex.id) {
@@ -16242,7 +16104,7 @@ index 4ea01a9c..3ea35bd9 100644
          }
      }
  
-@@ -539,7 +540,7 @@ impl Tracker {
+@@ -539,7 +541,7 @@ impl Tracker {
          tex.touch();
          self.entry(tex);
          let state = self.states.get_mut(&tex.id).expect("just there");
@@ -16251,7 +16113,7 @@ index 4ea01a9c..3ea35bd9 100644
      }
  
      /// [`Self::visit`] for a copy into the part.
-@@ -556,8 +557,7 @@ impl Tracker {
+@@ -556,8 +558,7 @@ impl Tracker {
      /// What was at home for a command goes back to what the engine said.
      pub(crate) fn after_visit(&mut self, tex: &Arc<Tex>, range: Range) {
          if let Some(state) = self.states.get_mut(&tex.id) {
@@ -16261,7 +16123,7 @@ index 4ea01a9c..3ea35bd9 100644
          }
          if self.bound.iter().any(|b| b.tex.id == tex.id) {
              self.settled = false;
-@@ -585,8 +585,8 @@ impl Tracker {
+@@ -585,8 +586,8 @@ impl Tracker {
          for state in self.states.values_mut() {
              if state.want.iter().any(|w| *w != Layout::Home) {
                  self.counts.entered += 1;
@@ -16272,7 +16134,7 @@ index 4ea01a9c..3ea35bd9 100644
              }
          }
      }
-@@ -599,7 +599,7 @@ impl Tracker {
+@@ -599,7 +600,7 @@ impl Tracker {
          self.memory = true;
          for state in self.states.values_mut() {
              let whole = Range::whole(&state.tex);
@@ -16281,7 +16143,7 @@ index 4ea01a9c..3ea35bd9 100644
          }
          written
      }
-@@ -656,7 +656,7 @@ impl Tracker {
+@@ -656,7 +657,7 @@ impl Tracker {
              }
              return;
          }
@@ -16290,7 +16152,7 @@ index 4ea01a9c..3ea35bd9 100644
          let mut starts = std::mem::take(&mut self.pending.before);
          starts.push(self.pending.batch);
          let mut before = std::mem::take(&mut self.before);
-@@ -731,9 +731,14 @@ impl Tracker {
+@@ -731,9 +732,14 @@ impl Tracker {
                  self.counts.emitted += u64::from(emitted_after);
              }
          }
@@ -16306,6 +16168,32 @@ index 4ea01a9c..3ea35bd9 100644
          self.memory = false;
          self.pending.batch = 0;
      }
+@@ -1001,6 +1007,25 @@ mod tests {
+         [false, true].into_iter().for_each(leave_home_and_come_back);
+     }
+ 
++    #[test]
++    fn changing_targets_reuses_the_recorders_storage() {
++        let Some(gpu) = Gpu::get() else { return };
++        let textures = Textures::new(&gpu.device).expect("textures");
++        let mut tracker = Tracker::default();
++        let pair = [(); 2].map(|_| {
++            let tex = texture(&textures, 1, 1, 28, TARGET);
++            Bound { range: Range::whole(&tex), tex, layout: Layout::Target }
++        });
++        tracker.bind(&pair);
++        let storage = tracker.bound.as_ptr();
++        for targets in [&pair[..1], &pair[1..], &pair[..0], &pair[..]] {
++            tracker.bind(targets);
++            assert_eq!(tracker.bound.as_ptr(), storage);
++            assert_eq!(tracker.bound.len(), targets.len());
++            assert!(tracker.bound.iter().zip(targets).all(|(a, b)| Arc::ptr_eq(&a.tex, &b.tex)));
++        }
++    }
++
+     fn leave_home_and_come_back(one_queue: bool) {
+         let Some(gpu) = Gpu::get() else { return };
+         let textures = Textures::new(&gpu.device).expect("textures").on_one_queue(one_queue);
 diff --git a/native/crates/darner-pc/src/render/light.rs b/native/crates/darner-pc/src/render/light.rs
 index 16443d1f..afcd39fb 100644
 --- a/native/crates/darner-pc/src/render/light.rs
@@ -17002,7 +16890,7 @@ index 00000000..6cbf3247
 +    }
 +}
 diff --git a/native/crates/darner-pc/src/render/pipelines.rs b/native/crates/darner-pc/src/render/pipelines.rs
-index 4dce8363..ebc2b357 100644
+index 4dce8363..c1063212 100644
 --- a/native/crates/darner-pc/src/render/pipelines.rs
 +++ b/native/crates/darner-pc/src/render/pipelines.rs
 @@ -107,6 +107,9 @@ pub struct Made {
@@ -17178,6 +17066,35 @@ index 4dce8363..ebc2b357 100644
      }
  }
  
+@@ -1519,7 +1584,6 @@ pub(super) fn key(p: &Pipeline, quad: bool) -> Vec<u8> {
+ #[cfg(test)]
+ pub(crate) mod tests {
+     use std::collections::BTreeMap;
+-    use std::path::Path;
+ 
+     use super::super::bindings::tests::{Data, MESH, PIXEL, VERTEX};
+     use super::super::created::{self, plain as state};
+@@ -1682,8 +1746,9 @@ pub(crate) mod tests {
+     /// A program of the finished programs' registers, compiled here.
+     pub(crate) fn compiled(profile: &str, source: &str) -> Option<Vec<u8>> {
+         const DXC: &str = r"C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\dxc.exe";
+-        if !Path::new(DXC).exists() {
+-            eprintln!("skipped: no dxc at {DXC}");
++        let dxc = std::env::var_os("DXC").map(std::path::PathBuf::from).unwrap_or_else(|| DXC.into());
++        if !dxc.is_file() {
++            eprintln!("skipped: no dxc at {}", dxc.display());
+             return None;
+         }
+         static N: AtomicU64 = AtomicU64::new(0);
+@@ -1692,7 +1757,7 @@ pub(crate) mod tests {
+         let name = format!("{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
+         let (hlsl, dxil) = (dir.join(format!("{name}.hlsl")), dir.join(format!("{name}.dxil")));
+         std::fs::write(&hlsl, source).unwrap();
+-        let run = std::process::Command::new(DXC).args(["-T", profile, "-E", "main", "-Fo"]).arg(&dxil).arg(&hlsl).output().unwrap();
++        let run = std::process::Command::new(dxc).args(["-T", profile, "-E", "main", "-Fo"]).arg(&dxil).arg(&hlsl).output().unwrap();
+         assert!(run.status.success(), "dxc: {}", String::from_utf8_lossy(&run.stderr));
+         let code = std::fs::read(&dxil).unwrap();
+         let _ = (std::fs::remove_file(hlsl), std::fs::remove_file(dxil));
 @@ -1790,9 +1855,7 @@ pub(crate) mod tests {
      fn a_pc_with_more_memory_keeps_more_of_them() {
          // Windows says a little less than there is.
@@ -20705,6 +20622,165 @@ index 6b8b6471..b0603262 100644
      // An end the C library brings about (a library's own check that failed, an exception nobody took) passes every handler of crashes by.
      extern "C" fn aborted(_: i32) {
          let mut callers = [std::ptr::null_mut(); 40];
+diff --git a/native/crates/darner-pc/src/system/ending.rs b/native/crates/darner-pc/src/system/ending.rs
+index 9cd78b5f..010e9e7a 100644
+--- a/native/crates/darner-pc/src/system/ending.rs
++++ b/native/crates/darner-pc/src/system/ending.rs
+@@ -27,7 +27,7 @@ pub(super) fn imports() -> Vec<Ours> {
+     vec![
+         (NOTICES[0], "RegisterAppStateChangeNotification", when_put_aside as *const () as usize),
+         (NOTICES[0], "UnregisterAppStateChangeNotification", no_longer as *const () as usize),
+-        (NOTICES[1], "RegisterAppConstrainedChangeNotification", never as *const () as usize),
++        (NOTICES[1], "RegisterAppConstrainedChangeNotification", when_constrained as *const () as usize),
+         (NOTICES[1], "UnregisterAppConstrainedChangeNotification", no_longer as *const () as usize),
+         (RUNTIME, "exit", leave as *const () as usize),
+         (RUNTIME, "abort", given_up as *const () as usize),
+@@ -168,34 +168,64 @@ pub(super) fn stops(stop: fn()) {
+ 
+ /// The engine's routine for the console's notice that a game is put aside (1) or goes on (0).
+ type Routine = extern "system" fn(aside: u8, context: usize);
+-static ROUTINES: Mutex<Vec<(u64, Routine, usize)>> = Mutex::new(Vec::new());
++/// As in darner-hle's lifecycle, constrained callbacks get a chance to
++/// prepare for suspension. Only the one shutdown thread delivers notices.
++struct Notices {
++    entries: Vec<(u64, Routine, usize, bool)>,
++    running: Option<(u64, std::thread::ThreadId)>,
++}
++
++static ROUTINES: Mutex<Notices> = Mutex::new(Notices { entries: Vec::new(), running: None });
++static FINISHED: std::sync::Condvar = std::sync::Condvar::new();
+ static NUMBER: AtomicU64 = AtomicU64::new(1);
+ 
+-extern "system" fn when_put_aside(routine: Option<Routine>, context: usize, out: *mut u64) -> u32 {
++fn register(routine: Option<Routine>, context: usize, out: *mut u64, constrained: bool) -> u32 {
+     const REFUSED: u32 = 87;
+     let (Some(routine), false) = (routine, out.is_null()) else { return REFUSED };
+     let number = NUMBER.fetch_add(1, Relaxed);
+-    lock(&ROUTINES).push((number, routine, context));
+-    // SAFETY: the engine's place for it.
++    let mut notices = lock(&ROUTINES);
++    // SAFETY: the engine's place for it. Publish the token before the callback can run.
+     unsafe { out.write(number) };
++    notices.entries.push((number, routine, context, constrained));
+     0
+ }
+ 
+-/// (A PC takes nothing away from a game that is not in front.)
+-extern "system" fn never(_: usize, _: usize, out: *mut u64) -> u32 {
+-    if !out.is_null() {
+-        // SAFETY: as above.
+-        unsafe { out.write(NUMBER.fetch_add(1, Relaxed)) };
+-    }
+-    0
++extern "system" fn when_put_aside(routine: Option<Routine>, context: usize, out: *mut u64) -> u32 {
++    register(routine, context, out, false)
++}
++
++extern "system" fn when_constrained(routine: Option<Routine>, context: usize, out: *mut u64) -> u32 {
++    register(routine, context, out, true)
+ }
+ 
+ extern "system" fn no_longer(number: u64) {
+-    lock(&ROUTINES).retain(|routine| routine.0 != number);
++    let mut notices = lock(&ROUTINES);
++    notices.entries.retain(|r| r.0 != number);
++    // The caller can free its context on return. The routine itself may unregister.
++    while notices.running.is_some_and(|(id, thread)| id == number && thread != std::thread::current().id()) {
++        notices = FINISHED.wait(notices).unwrap_or_else(|e| e.into_inner());
++    }
+ }
+ 
+ // ---- The end -----------------------------------------------------------------------------------------------------------------------------
+ 
++fn tell_engine() {
++    for constrained in [true, false] {
++        let ids: Vec<_> = lock(&ROUTINES).entries.iter().filter(|r| r.3 == constrained).map(|r| r.0).collect();
++        for id in ids {
++            let mut notices = lock(&ROUTINES);
++            let Some((_, routine, context, _)) = notices.entries.iter().find(|r| r.0 == id).copied() else { continue };
++            notices.running = Some((id, std::thread::current().id()));
++            drop(notices);
++            tracing::info!(id, constrained, "the engine begins a shutdown callback");
++            routine(1, context);
++            lock(&ROUTINES).running = None;
++            FINISHED.notify_all();
++            tracing::info!(id, constrained, "the engine finished a shutdown callback");
++        }
++    }
++}
++
+ /// Ends the game: it is told, its saves go to disk, and the process ends. Returns at once; a second wish changes nothing.
+ pub fn end(why: &str) {
+     end_then(why, || {});
+@@ -211,12 +241,9 @@ fn end_then(why: &str, then: impl FnOnce() + Send + 'static) {
+     crate::render::streamline::ended_in_good_order();
+     // (Not on the thread that asks: the engine may wait for that one while it puts itself aside.)
+     let end = move || {
+-        let routines = lock(&ROUTINES).clone();
+         let (done, ready) = mpsc::channel();
+         let told = move || {
+-            for (_, routine, context) in routines {
+-                routine(1, context);
+-            }
++            tell_engine();
+             let _ = done.send(());
+         };
+         if std::thread::Builder::new().name("pc-aside".into()).spawn(told).is_ok() && ready.recv_timeout(ASIDE).is_err() {
+@@ -473,6 +500,37 @@ mod tests {
+         std::fs::remove_dir_all(&folder).unwrap();
+     }
+ 
++    #[test]
++    fn a_callback_can_unregister_the_next_one_during_shutdown() {
++        static CALLED: AtomicUsize = AtomicUsize::new(0);
++        static CANCEL: AtomicU64 = AtomicU64::new(0);
++        static SELF: AtomicU64 = AtomicU64::new(0);
++        static ORDER: AtomicUsize = AtomicUsize::new(0);
++        extern "system" fn prepare(_: u8, _: usize) {
++            no_longer(SELF.load(Acquire));
++            ORDER.store(1, Release);
++        }
++        extern "system" fn cancel(_: u8, _: usize) {
++            no_longer(CANCEL.load(Acquire));
++            ORDER.fetch_add(1, AcqRel);
++        }
++        extern "system" fn later(_: u8, _: usize) {
++            CALLED.fetch_add(1, Relaxed);
++        }
++        let (mut first, mut second) = (0, 0);
++        assert_eq!(when_put_aside(Some(cancel), 0, &mut first), 0);
++        assert_eq!(when_put_aside(Some(later), 0, &mut second), 0);
++        CANCEL.store(second, Release);
++        let mut third = 0;
++        assert_eq!(when_constrained(Some(prepare), 0, &mut third), 0);
++        SELF.store(third, Release);
++        tell_engine();
++        assert_eq!(ORDER.load(Acquire), 2, "constrained first, then suspended");
++        assert!(!lock(&ROUTINES).entries.iter().any(|r| r.0 == third));
++        no_longer(first);
++        assert_eq!(CALLED.load(Relaxed), 0, "the removed context may have been freed");
++    }
++
+     #[test]
+     fn the_engines_routines_are_kept_until_it_takes_them_back() {
+         extern "system" fn routine(_: u8, _: usize) {}
+@@ -480,12 +538,13 @@ mod tests {
+         assert_eq!(when_put_aside(None, 0, &mut number), 87);
+         assert_eq!(when_put_aside(Some(routine), 7, std::ptr::null_mut()), 87);
+         assert_eq!(when_put_aside(Some(routine), 7, &mut number), 0);
+-        assert!(number != 0 && lock(&ROUTINES).iter().any(|r| r.0 == number && r.2 == 7));
++        assert!(number != 0 && lock(&ROUTINES).entries.iter().any(|r| r.0 == number && r.2 == 7));
+         no_longer(number);
+-        assert!(!lock(&ROUTINES).iter().any(|r| r.0 == number));
++        assert!(!lock(&ROUTINES).entries.iter().any(|r| r.0 == number));
+         let mut other = 0;
+-        assert_eq!(never(1, 2, &mut other), 0);
++        assert_eq!(when_constrained(Some(routine), 2, &mut other), 0);
+         assert!(other > number);
++        no_longer(other);
+     }
+ 
+     #[test]
 diff --git a/native/crates/darner-pc/src/system/mod.rs b/native/crates/darner-pc/src/system/mod.rs
 index 8f3b4af2..165d8454 100644
 --- a/native/crates/darner-pc/src/system/mod.rs
@@ -20965,3 +21041,11 @@ index c65640b4..ed9b2d56 100644
  Num7 = VEH_FLY_SELECT_TARGET_LEFT
  Num9 = VEH_FLY_SELECT_TARGET_RIGHT
  R = VEHICLE_MELEE VEH_RELOAD
+diff --git a/render.pipelines.carry b/render.pipelines.carry
+new file mode 100644
+index 00000000..a7b2dd40
+Binary files /dev/null and b/render.pipelines.carry differ
+diff --git a/usual.bin b/usual.bin
+new file mode 100644
+index 00000000..8174d3b7
+Binary files /dev/null and b/usual.bin differ
